@@ -4,13 +4,14 @@ use serde_json::{Value, json};
 
 use crate::credential::Credential;
 use crate::models::recommend::{
-    GuessRecommendResponse, RadarRecommendResponse, RecommendFeedCardResponse, RecommendNewSongResponse,
-    RecommendSonglistResponse,
+    GetRecommendPlaylistResponse, GuessRecommendResponse, RadarRecommendResponse, RecommendFeedCardResponse,
+    RecommendNewSongResponse, RecommendSonglistResponse,
 };
 use crate::models::songlist::GetSonglistDetailResponse;
 use crate::modules::songlist::DAILY_RECOMMEND_DIRID;
 use crate::pagination::{CursorStrategy, FnStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
+use crate::versioning::Platform;
 
 /// Options of [`RecommendApi::get_guess_recommend_with`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,6 +167,24 @@ impl RecommendApi {
         )
     }
 
+    /// Fallback recommended playlists (`music.srfDissInfo.RecommendPlaylist :: GetRecommendPlaylist`).
+    ///
+    /// Pass `last_dissid = 0` for the first batch; subsequent calls can pass the
+    /// last playlist's `id` to fetch more.
+    pub fn get_recommend_playlist(
+        &self,
+        last_dissid: i64,
+        songtype: i64,
+        scene: i64,
+    ) -> CgiRequest<GetRecommendPlaylistResponse> {
+        self.cgi(
+            "music.srfDissInfo.RecommendPlaylist",
+            "GetRecommendPlaylist",
+            json!({"uin": 0, "lastDissid": last_dissid, "songtype": songtype, "scene": scene}),
+        )
+        .platform(Platform::Web)
+    }
+
     /// New songs of a type (upstream default 5).
     pub fn get_recommend_newsong(&self, song_type: i64) -> CgiRequest<RecommendNewSongResponse> {
         self.cgi("newsong.NewSongServer", "get_new_song_info", json!({"type": song_type}))
@@ -232,6 +251,15 @@ mod tests {
         push_cgi(&mock, json!({"type": 5}));
         client.recommend().get_recommend_newsong(5).await.unwrap();
         assert_eq!(last_req0(&mock)["param"], json!({"type": 5}));
+
+        push_cgi(&mock, json!({"v_playlist": [{"tid": 88, "title": "发现", "cover": "https://img/88.jpg"}]}));
+        let rec_pl = client.recommend().get_recommend_playlist(0, 1, 0).await.unwrap();
+        assert_eq!(rec_pl.songlists[0].id, 88);
+        let body = last_body(&mock);
+        assert_eq!(body["comm"]["platform"], "yqq.json");
+        assert_eq!(body["req_0"]["module"], "music.srfDissInfo.RecommendPlaylist");
+        assert_eq!(body["req_0"]["method"], "GetRecommendPlaylist");
+        assert_eq!(body["req_0"]["param"], json!({"uin": 0, "lastDissid": 0, "songtype": 1, "scene": 0}));
 
         let (authed, authed_mock) = logged_in_client();
         push_cgi(&authed_mock, json!({"songlist": [{"id": 9, "mid": "daily"}]}));

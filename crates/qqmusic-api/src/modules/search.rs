@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::credential::Credential;
 use crate::models::search::{
     CompleteResponse, GeneralSearchResponse, HotkeyResponse, QuickSearchResponse, SearchByTypeResponse, SearchSelector,
 };
@@ -193,6 +194,100 @@ impl SearchApi {
                 .total(|r: &SearchByTypeResponse| Some(r.total_num)),
         )
     }
+
+    /// Desktop typed search (`music.search.SearchCgiService :: DoSearchForQQMusicDesktop`).
+    ///
+    /// Useful as a fallback when mobile search is rate-limited; response items
+    /// (`body.{song,singer,album,songlist,mv,user}.list`) are normalized into
+    /// [`SearchByTypeResponse`].
+    pub fn search_desktop(
+        &self,
+        keyword: &str,
+        search_type: SearchType,
+        page: i64,
+        num: i64,
+    ) -> Paged<SearchByTypeResponse> {
+        let request = self
+            .cgi(
+                "music.search.SearchCgiService",
+                "DoSearchForQQMusicDesktop",
+                json!({
+                    "query": keyword,
+                    "num_per_page": num,
+                    "page_num": page,
+                    "search_type": search_type.code(),
+                    "grp": 1,
+                }),
+            )
+            .platform(Platform::Desktop);
+        Paged::new(
+            request,
+            PageStrategy::new("page_num")
+                .page_size(num)
+                .start_page(page)
+                .has_more(|r: &SearchByTypeResponse| match r.nextpage {
+                    -1 => Some(false),
+                    n if n > 0 => Some(true),
+                    _ => None,
+                })
+                .total(|r: &SearchByTypeResponse| (r.total_num > 0).then_some(r.total_num))
+                .count(|r: &SearchByTypeResponse| Some(r.item_count() as i64)),
+        )
+    }
+
+    /// Lite Android typed search (`music.search.SearchCgiService :: DoSearchForQQMusicLite`).
+    ///
+    /// Supports pagination via `page_num`. When anonymous, attaches the lite
+    /// client `comm` profile (`tmeAppID = "qqmusiclight"`).
+    pub fn search_lite(
+        &self,
+        keyword: &str,
+        search_type: SearchType,
+        page: i64,
+        num: i64,
+        credential: Option<Credential>,
+    ) -> Paged<SearchByTypeResponse> {
+        let is_logged_in = credential.as_ref().is_some_and(Credential::is_valid) || self.client.credential().is_valid();
+        let mut request = self
+            .cgi(
+                "music.search.SearchCgiService",
+                "DoSearchForQQMusicLite",
+                json!({
+                    "search_id": get_search_id(),
+                    "remoteplace": "search.android.keyboard",
+                    "query": keyword,
+                    "search_type": search_type.code(),
+                    "num_per_page": num,
+                    "page_num": page,
+                    "highlight": 0,
+                    "nqc_flag": 0,
+                    "page_id": 1,
+                    "grp": 1,
+                }),
+            )
+            .platform(Platform::Android)
+            .credential_opt(credential);
+        if !is_logged_in {
+            request = request
+                .comm("cv", "1003006")
+                .comm("v", "1003006")
+                .comm("tmeAppID", "qqmusiclight")
+                .comm("nettype", "NETWORK_WIFI");
+        }
+        Paged::new(
+            request,
+            PageStrategy::new("page_num")
+                .page_size(num)
+                .start_page(page)
+                .has_more(|r: &SearchByTypeResponse| match r.nextpage {
+                    -1 => Some(false),
+                    n if n > 0 => Some(true),
+                    _ => None,
+                })
+                .total(|r: &SearchByTypeResponse| (r.total_num > 0).then_some(r.total_num))
+                .count(|r: &SearchByTypeResponse| Some(r.item_count() as i64)),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -286,5 +381,36 @@ mod tests {
         let req = mock.last_request().unwrap();
         assert_eq!(req.query_param("key"), Some("晴天"));
         assert!(req.url.contains("smartbox_new.fcg"));
+    }
+
+    #[tokio::test]
+    async fn desktop_and_lite_search() {
+        let (client, mock) = mock_client();
+        push_cgi(
+            &mock,
+            json!({
+                "meta": {"sum": 3},
+                "body": {"song": {"list": [{"id": 1, "mid": "a"}, {"id": 2, "mid": "b"}]}}
+            }),
+        );
+        push_cgi(&mock, json!({"meta": {"sum": 3}, "body": {"song": {"list": [{"id": 3, "mid": "c"}]}}}));
+        let items = client.search().search_desktop("周杰伦", SearchType::Song, 1, 2).collect_items(None).await.unwrap();
+        assert_eq!(items.len(), 3);
+        let body = last_body(&mock);
+        assert_eq!(body["comm"]["ct"], "19");
+        assert_eq!(body["req_0"]["method"], "DoSearchForQQMusicDesktop");
+        assert_eq!(
+            body["req_0"]["param"],
+            json!({"query": "周杰伦", "num_per_page": 2, "page_num": 2, "search_type": 0, "grp": 1})
+        );
+
+        push_cgi(&mock, json!({"meta": {"nextpage": -1, "sum": 1}, "body": {"item_song": [{"id": 9, "mid": "m9"}]}}));
+        let lite = client.search().search_lite("稻香", SearchType::Song, 1, 10, None).await.unwrap();
+        assert_eq!(lite.song[0].song.mid, "m9");
+        let body = last_body(&mock);
+        assert_eq!(body["comm"]["tmeAppID"], "qqmusiclight");
+        assert_eq!(body["req_0"]["method"], "DoSearchForQQMusicLite");
+        assert_eq!(body["req_0"]["param"]["remoteplace"], "search.android.keyboard");
+        assert_eq!(body["req_0"]["param"]["search_type"], 0);
     }
 }

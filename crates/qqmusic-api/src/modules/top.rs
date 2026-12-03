@@ -30,6 +30,20 @@ impl TopApi {
                 .count(|r: &TopDetailResponse| Some(r.songs.len() as i64)),
         )
     }
+
+    /// Alternative top list detail endpoint (`musicToplist.ToplistInfoServer :: GetDetail`).
+    pub fn get_detail_info(&self, top_id: i64, num: i64, page: i64) -> Paged<TopDetailResponse> {
+        Paged::new(
+            self.cgi(
+                "musicToplist.ToplistInfoServer",
+                "GetDetail",
+                json!({"topid": top_id, "offset": num * (page - 1), "num": num}),
+            ),
+            OffsetStrategy::with_size_key("offset", "num")
+                .total(|r: &TopDetailResponse| (r.info.total_num > 0).then_some(r.info.total_num))
+                .count(|r: &TopDetailResponse| Some(r.songs.len() as i64)),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -58,5 +72,13 @@ mod tests {
         push_cgi(&mock, json!({"data": {"totalNum": 0}}));
         client.top().get_detail(26, 10, 1, false).await.unwrap();
         assert!(last_req0(&mock)["param"].get("withTags").is_none());
+
+        push_cgi(&mock, json!({"data": {"totalNum": 1}, "songInfoList": [{"id": 8, "mid": "m8"}]}));
+        let info = client.top().get_detail_info(4, 20, 1).await.unwrap();
+        assert_eq!(info.songs[0].mid, "m8");
+        let req = last_req0(&mock);
+        assert_eq!(req["module"], "musicToplist.ToplistInfoServer");
+        assert_eq!(req["method"], "GetDetail");
+        assert_eq!(req["param"], json!({"topid": 4, "offset": 0, "num": 20}));
     }
 }

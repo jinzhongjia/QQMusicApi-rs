@@ -199,9 +199,36 @@ pub struct SearchSelector {
     pub r#type: i64,
 }
 
+fn normalize_search_body(value: &mut Value) {
+    let Some(body) = value.as_object_mut().and_then(|root| root.get_mut("body")).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let mappings = [
+        ("song", "item_song"),
+        ("album", "item_album"),
+        ("songlist", "item_songlist"),
+        ("mv", "item_mv"),
+        ("user", "item_user"),
+    ];
+    for (src, dst) in mappings {
+        let dst_empty = body.get(dst).and_then(Value::as_array).is_none_or(Vec::is_empty);
+        if dst_empty
+            && let Some(list) = body.get(src).and_then(Value::as_object).and_then(|o| o.get("list")).cloned()
+            && list.is_array()
+        {
+            body.insert(dst.into(), list);
+        }
+    }
+    if let Some(list) = body.get("singer").and_then(Value::as_object).and_then(|o| o.get("list")).cloned()
+        && list.is_array()
+    {
+        body.insert("singer".into(), list);
+    }
+}
+
 /// `search_by_type` response.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
-#[json(default)]
+#[json(default, preprocess = "normalize_search_body")]
 pub struct SearchByTypeResponse {
     /// Search id.
     #[json(path = "$.meta.searchid")]
@@ -242,6 +269,27 @@ pub struct SearchByTypeResponse {
     /// Filters.
     #[json(path = "$.body.multi_extern_info.selectors")]
     pub selectors: Vec<Vec<SearchSelector>>,
+}
+
+impl SearchByTypeResponse {
+    /// Number of items in the populated result bucket of this page.
+    pub fn item_count(&self) -> usize {
+        if !self.song.is_empty() {
+            self.song.len()
+        } else if !self.singer.is_empty() {
+            self.singer.len()
+        } else if !self.album.is_empty() {
+            self.album.len()
+        } else if !self.songlist.is_empty() {
+            self.songlist.len()
+        } else if !self.mv.is_empty() {
+            self.mv.len()
+        } else if !self.user.is_empty() {
+            self.user.len()
+        } else {
+            self.audio_album.len()
+        }
+    }
 }
 
 /// Item of a typed search.
@@ -552,6 +600,29 @@ mod tests {
         let lists: SearchByTypeResponse =
             from_value(&json!({"body": {"item_songlist": [{"dissid": 3, "nickname": "n"}]}})).unwrap();
         assert!(matches!(&lists.into_items()[0], SearchItem::SongList(l) if l.songlist.id == 3));
+
+        let desktop_songs: SearchByTypeResponse = from_value(&json!({
+            "meta": {"sum": 5, "perpage": 10},
+            "body": {"song": {"list": [{"id": 2, "mid": "d1", "name": "晴天"}]}}
+        }))
+        .unwrap();
+        assert_eq!(desktop_songs.item_count(), 1);
+        assert_eq!(desktop_songs.song[0].song.mid, "d1");
+
+        let desktop_singers: SearchByTypeResponse = from_value(&json!({
+            "meta": {"sum": 1},
+            "body": {"singer": {"list": [{"singerID": 4558, "singerMID": "0025NhlN2yWrP4", "singerName": "周杰伦"}]}}
+        }))
+        .unwrap();
+        assert_eq!(desktop_singers.item_count(), 1);
+        assert_eq!(desktop_singers.singer[0].singer.mid, "0025NhlN2yWrP4");
+
+        let desktop_albums: SearchByTypeResponse = from_value(&json!({
+            "meta": {"sum": 1},
+            "body": {"album": {"list": [{"albumID": 9, "albumMID": "alb1", "albumName": "叶惠美"}]}}
+        }))
+        .unwrap();
+        assert_eq!(desktop_albums.album[0].album.mid, "alb1");
     }
 
     #[test]

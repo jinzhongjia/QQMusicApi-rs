@@ -114,15 +114,14 @@ fn extract_playlist_cover(value: &mut Value) {
     if map.get("picurl").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
         return;
     }
-    let url = map
-        .get("cover")
-        .and_then(Value::as_object)
-        .and_then(|cover| {
-            ["default_url", "big_url", "medium_url", "small_url"]
-                .into_iter()
-                .find_map(|k| cover.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
-        })
-        .map(str::to_owned);
+    let url = match map.get("cover") {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(Value::Object(cover)) => ["default_url", "big_url", "medium_url", "small_url"]
+            .into_iter()
+            .find_map(|k| cover.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+            .map(str::to_owned),
+        _ => None,
+    };
     if let Some(url) = url {
         map.insert("picurl".into(), Value::String(url));
     }
@@ -145,7 +144,7 @@ pub struct RecommendSonglistItem {
     #[json(alias("desc", "description"))]
     pub desc: String,
     /// Cover URL.
-    #[json(alias("picurl", "logo", "cover_url"))]
+    #[json(alias("picurl", "picUrl", "pic_url", "logo", "cover_url"))]
     pub picurl: String,
     /// Songs.
     #[json(alias("song_cnt", "songnum", "songNum"))]
@@ -177,6 +176,22 @@ pub struct RecommendSonglistResponse {
 }
 
 impl PageItems for RecommendSonglistResponse {
+    type Item = RecommendSonglistItem;
+    fn into_items(self) -> Vec<RecommendSonglistItem> {
+        self.songlists
+    }
+}
+
+/// `get_recommend_playlist` response (`music.srfDissInfo.RecommendPlaylist :: GetRecommendPlaylist`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct GetRecommendPlaylistResponse {
+    /// Recommended playlists.
+    #[json(alias = "v_playlist")]
+    pub songlists: Vec<RecommendSonglistItem>,
+}
+
+impl PageItems for GetRecommendPlaylistResponse {
     type Item = RecommendSonglistItem;
     fn into_items(self) -> Vec<RecommendSonglistItem> {
         self.songlists
@@ -250,5 +265,12 @@ mod tests {
             from_value(&json!({"songlist": [{"id": 1, "mid": "a"}], "type": 5, "songTagInfoList": [{"tag": "x"}]}))
                 .unwrap();
         assert_eq!((new.r#type, new.song_tags[0].tag.as_str()), (5, "x"));
+
+        let fallback: GetRecommendPlaylistResponse = from_value(&json!({
+            "v_playlist": [{"tid": 11, "title": "精选", "cover": "https://img/11.jpg", "song_cnt": 20}]
+        }))
+        .unwrap();
+        let items = fallback.into_items();
+        assert_eq!((items[0].id, items[0].picurl.as_str(), items[0].songnum), (11, "https://img/11.jpg", 20));
     }
 }

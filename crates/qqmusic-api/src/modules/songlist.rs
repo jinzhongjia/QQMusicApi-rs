@@ -11,6 +11,7 @@ use crate::models::songlist::{
 };
 use crate::pagination::{OffsetStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
+use crate::versioning::Platform;
 
 /// Dir id of the "I like" playlist.
 pub const LIKE_DIRID: i64 = 201;
@@ -208,6 +209,32 @@ impl SonglistApi {
             OffsetStrategy::with_size_key("song_begin", "song_num")
                 .has_more(|r: &GetSonglistDetailResponse| Some(r.hasmore != 0))
                 .total(|r: &GetSonglistDetailResponse| Some(r.total))
+                .count(|r: &GetSonglistDetailResponse| Some(r.songs.len() as i64)),
+        )
+    }
+
+    /// Fallback web playlist detail (`music.playlist.PlayListDataServer :: GetPlaylistDetail`).
+    ///
+    /// Paginates via offset (`song_begin`, `song_num`).
+    pub fn get_playlist_detail(
+        &self,
+        songlist_id: i64,
+        uin: i64,
+        begin: i64,
+        num: i64,
+        credential: Option<Credential>,
+    ) -> Paged<GetSonglistDetailResponse> {
+        Paged::new(
+            self.cgi(
+                "music.playlist.PlayListDataServer",
+                "GetPlaylistDetail",
+                json!({"id": songlist_id, "uin": uin, "song_begin": begin, "song_num": num}),
+            )
+            .platform(Platform::Web)
+            .credential_opt(credential),
+            OffsetStrategy::with_size_key("song_begin", "song_num")
+                .has_more(|r: &GetSonglistDetailResponse| (r.hasmore != 0).then_some(true))
+                .total(|r: &GetSonglistDetailResponse| (r.total > 0).then_some(r.total))
                 .count(|r: &GetSonglistDetailResponse| Some(r.songs.len() as i64)),
         )
     }
@@ -468,6 +495,15 @@ mod tests {
         assert_eq!(req["param"]["song_begin"], 2);
         assert_eq!(req["param"]["tag"], 1);
         assert_eq!(req["param"]["onlysonglist"], 0);
+
+        push_cgi(&mock, json!({"songlist": [{"track_info": {"id": 10, "mid": "w1"}}]}));
+        let fallback = client.songlist().get_playlist_detail(7, 0, 0, 50, None).await.unwrap();
+        assert_eq!(fallback.songs[0].mid, "w1");
+        let body = last_body(&mock);
+        assert_eq!(body["comm"]["platform"], "yqq.json");
+        assert_eq!(body["req_0"]["module"], "music.playlist.PlayListDataServer");
+        assert_eq!(body["req_0"]["method"], "GetPlaylistDetail");
+        assert_eq!(body["req_0"]["param"], json!({"id": 7, "uin": 0, "song_begin": 0, "song_num": 50}));
     }
 
     #[tokio::test]

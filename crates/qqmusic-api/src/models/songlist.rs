@@ -1,6 +1,7 @@
 //! Playlist models.
 
 use serde::Serialize;
+use serde_json::Value;
 use std::collections::HashSet;
 
 use super::base::{Song, SongList};
@@ -52,9 +53,28 @@ pub struct SonglistInfo {
     pub tags: Vec<SonglistTag>,
 }
 
+fn normalize_songlist_detail(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(items) = map.get_mut("songlist").and_then(Value::as_array_mut) {
+        for item in items.iter_mut() {
+            let unwrapped = item
+                .as_object()
+                .filter(|obj| !obj.contains_key("mid") && !obj.contains_key("id"))
+                .and_then(|obj| obj.get("track_info"))
+                .filter(|v| v.is_object())
+                .cloned();
+            if let Some(track) = unwrapped {
+                *item = track;
+            }
+        }
+    }
+}
+
 /// `get_detail` response.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
-#[json(default)]
+#[json(default, preprocess = "normalize_songlist_detail")]
 pub struct GetSonglistDetailResponse {
     /// Code.
     pub code: i64,
@@ -231,5 +251,12 @@ mod tests {
         assert_eq!(by_cat.total, 50);
         let items = by_cat.into_items();
         assert_eq!((items[0].id, items[0].picurl.as_str()), (9, "https://img/9.jpg"));
+
+        let wrapped: GetSonglistDetailResponse = from_value(&json!({
+            "songlist": [{"track_info": {"id": 42, "mid": "m42", "name": "稻香"}}]
+        }))
+        .unwrap();
+        assert_eq!(wrapped.songs.len(), 1);
+        assert_eq!((wrapped.songs[0].id, wrapped.songs[0].mid.as_str()), (42, "m42"));
     }
 }

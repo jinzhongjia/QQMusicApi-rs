@@ -221,16 +221,16 @@ pub struct SongList {
     #[json(alias("dirid", "dirId"))]
     pub dirid: i64,
     /// Title.
-    #[json(alias("title", "dissname", "name", "dirName"))]
+    #[json(alias("title", "dissname", "name", "dirName", "dir_name"))]
     pub title: String,
     /// Cover URL.
-    #[json(alias("picurl", "cover", "logo", "picUrl"))]
+    #[json(alias("picurl", "cover", "logo", "picUrl", "pic_url", "dirPicUrl"))]
     pub picurl: String,
     /// Description.
     #[json(alias("desc", "description"))]
     pub desc: String,
     /// Number of songs.
-    #[json(alias("songnum", "songNum", "song_cnt"))]
+    #[json(alias("songnum", "songNum", "song_cnt", "song_num"))]
     pub songnum: i64,
     /// Play count.
     #[json(alias("listennum", "playCnt", "play_cnt"))]

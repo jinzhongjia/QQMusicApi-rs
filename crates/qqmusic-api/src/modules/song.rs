@@ -382,6 +382,13 @@ impl SongApi {
         )
     }
 
+    /// Web CDN dispatch information (`CDN.SrfCdnDispatchServer :: GetCdnDispatch`).
+    pub fn get_web_cdn_dispatch(&self, guid: Option<&str>) -> CgiRequest<GetCdnDispatchResponse> {
+        let guid = guid.map_or_else(get_guid, str::to_owned);
+        self.cgi("CDN.SrfCdnDispatchServer", "GetCdnDispatch", json!({"guid": guid, "calltype": 0, "userip": ""}))
+            .platform(Platform::Web)
+    }
+
     /// Playback URLs (`UrlGetVkey` / `CgiGetEVkey` for encrypted types).
     ///
     /// Uses the client's [`BypassConfig`](crate::BypassConfig) when enabled
@@ -429,6 +436,57 @@ impl SongApi {
                 }),
             )
             .bypass(true)
+            .credential_opt(credential.cloned());
+        Ok(request)
+    }
+
+    /// Web playback URLs fallback (`vkey.GetVkeyServer :: CgiGetVkey`).
+    ///
+    /// Useful as an alternative to [`Self::get_song_urls`] when mobile vkey
+    /// endpoints are restricted.
+    pub fn get_vkey_web<I, F>(
+        &self,
+        files: I,
+        file_type: SongFileType,
+        credential: Option<&Credential>,
+    ) -> Result<CgiRequest<GetSongUrlsResponse>>
+    where
+        I: IntoIterator<Item = F>,
+        F: Into<SongFileInfo>,
+    {
+        let files: Vec<SongFileInfo> = files.into_iter().map(Into::into).collect();
+        if files.is_empty() {
+            return Err(Error::invalid_argument("files 不能为空"));
+        }
+        if files.len() > MAX_URL_MIDS {
+            return Err(Error::invalid_argument(format!("mid 数量不能超过 {MAX_URL_MIDS}, 当前为 {}", files.len())));
+        }
+        let mut songmid = Vec::with_capacity(files.len());
+        let mut filename = Vec::with_capacity(files.len());
+        let mut songtype = Vec::with_capacity(files.len());
+        for file in &files {
+            let ty = file.file_type.as_ref().unwrap_or(&file_type);
+            filename.push(ty.filename(&file.mid, file.media_mid.as_deref()));
+            songmid.push(file.mid.clone());
+            songtype.push(file.song_type.unwrap_or(0));
+        }
+        let resolved = credential.cloned().unwrap_or_else(|| self.client.credential());
+        let uin = if resolved.musicid > 0 { resolved.musicid.to_string() } else { "0".to_string() };
+        let request = self
+            .cgi(
+                "vkey.GetVkeyServer",
+                "CgiGetVkey",
+                json!({
+                    "guid": get_guid(),
+                    "songmid": songmid,
+                    "songtype": songtype,
+                    "filename": filename,
+                    "uin": uin,
+                    "loginflag": i64::from(resolved.is_valid()),
+                    "platform": "20",
+                }),
+            )
+            .platform(Platform::Web)
             .credential_opt(credential.cloned());
         Ok(request)
     }
@@ -756,6 +814,23 @@ mod tests {
         assert_eq!(last_req0(&authed_mock)["param"], json!({"v_songMid": ["m1", "m2"]}));
         let _ = client.song().get_cdn_dispatch().await.unwrap();
         assert_eq!(last_req0(&mock)["param"]["use_new_domain"], 1);
+        let _ = client.song().get_web_cdn_dispatch(Some("g1")).await.unwrap();
+        assert_eq!(last_body(&mock)["comm"]["platform"], "yqq.json");
+        assert_eq!(last_req0(&mock)["module"], "CDN.SrfCdnDispatchServer");
+        assert_eq!(last_req0(&mock)["param"], json!({"guid": "g1", "calltype": 0, "userip": ""}));
+
+        assert!(client.song().get_vkey_web(Vec::<String>::new(), SongFileType::MP3_128, None).is_err());
+        push_cgi(&authed_mock, json!({"midurlinfo": [{"songmid": "m1", "purl": "M500m1.mp3?vkey=1"}]}));
+        let vkey = authed.song().get_vkey_web(["m1"], SongFileType::MP3_128, None).unwrap().await.unwrap();
+        assert_eq!(vkey.data[0].purl, "M500m1.mp3?vkey=1");
+        let vbody = last_body(&authed_mock);
+        assert_eq!(vbody["comm"]["platform"], "yqq.json");
+        assert_eq!(vbody["req_0"]["module"], "vkey.GetVkeyServer");
+        assert_eq!(vbody["req_0"]["method"], "CgiGetVkey");
+        assert_eq!(vbody["req_0"]["param"]["songmid"], json!(["m1"]));
+        assert_eq!(vbody["req_0"]["param"]["filename"], json!(["M500m1m1.mp3"]));
+        assert_eq!(vbody["req_0"]["param"]["loginflag"], 1);
+        assert_eq!(vbody["req_0"]["param"]["platform"], "20");
         let _ = client.song().has_sheet("m").await.unwrap();
         let body = last_body(&mock);
         assert_eq!(body["comm"]["g_tk"], "5381");
