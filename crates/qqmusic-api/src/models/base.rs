@@ -1,5 +1,7 @@
 //! Shared models (`Singer`, `Album`, `Song`, ...).
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::FromJson;
@@ -321,6 +323,27 @@ impl Song {
     }
 }
 
+/// Favourite / fan status map returned by `IsSongFanByMid`, `IsPlaylistFan`, and `IsAlbumFan`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromJson)]
+#[json(default)]
+pub struct FavStatusResponse {
+    /// Favourite status keyed by song mid, album mid, or stringified playlist tid.
+    #[json(alias = "m_fan")]
+    pub status: BTreeMap<String, bool>,
+}
+
+impl FavStatusResponse {
+    /// Whether `key` is favourited (defaults to `false` if absent).
+    pub fn is_fav(&self, key: &str) -> bool {
+        self.status.get(key).copied().unwrap_or(false)
+    }
+
+    /// Whether a numeric id (e.g. playlist `tid`) is favourited.
+    pub fn is_fav_id(&self, id: i64) -> bool {
+        self.is_fav(&id.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,5 +401,11 @@ mod tests {
         assert_eq!(CoverSize::from_pixels(1200), Some(CoverSize::S1200));
         assert_eq!(CoverSize::from_pixels(1), None);
         assert_eq!(CoverSize::default().pixels(), 300);
+        let fan: FavStatusResponse =
+            from_value(&json!({"m_fan": {"0039MnYb": true, "12345": false, "99": 1}})).unwrap();
+        assert!(fan.is_fav("0039MnYb"));
+        assert!(!fan.is_fav_id(12345));
+        assert!(fan.is_fav_id(99));
+        assert!(!fan.is_fav("missing"));
     }
 }

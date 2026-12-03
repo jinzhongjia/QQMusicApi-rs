@@ -1,5 +1,7 @@
 //! Singer models.
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -679,6 +681,34 @@ impl PageItems for SingerMvListResponse {
     }
 }
 
+/// `SingerApi::is_followed` response (`Concern.ConcernSystemServer :: cgi_qry_concern_status`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromJson)]
+#[json(default)]
+pub struct SingerFollowStatusResponse {
+    /// Follow status keyed by singer mid.
+    #[json(alias = "map_singer_status")]
+    pub status: BTreeMap<String, bool>,
+}
+
+impl SingerFollowStatusResponse {
+    /// Whether `mid` is currently followed.
+    pub fn is_followed(&self, mid: &str) -> bool {
+        self.status.get(mid).copied().unwrap_or(false)
+    }
+}
+
+/// `SingerApi::follow` / `SingerApi::unfollow` response (`Concern.ConcernSystemServer :: cgi_concern_user_v2`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, FromJson)]
+#[json(default)]
+pub struct SingerFollowWriteResponse {
+    /// Server return code (`0` = ok).
+    #[json(alias("code", "retCode", "retcode"))]
+    pub code: i64,
+    /// Optional message.
+    #[json(alias("msg", "errMsg"))]
+    pub msg: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -745,6 +775,13 @@ mod tests {
         assert_eq!(mvs.into_items()[0].id, 2);
         let tags: SingerMvTagResponse = from_value(&json!({"list": [{"id": 1, "name": "全部"}]})).unwrap();
         assert_eq!(tags.tags[0].name, "全部");
+        let follow_status: SingerFollowStatusResponse =
+            from_value(&json!({"map_singer_status": {"0025NhlN2yWrP4": true, "other": 0}})).unwrap();
+        assert!(follow_status.is_followed("0025NhlN2yWrP4"));
+        assert!(!follow_status.is_followed("other"));
+        assert!(!follow_status.is_followed("missing"));
+        let write: SingerFollowWriteResponse = from_value(&json!({"retCode": 0, "msg": "ok"})).unwrap();
+        assert_eq!((write.code, write.msg.as_str()), (0, "ok"));
     }
 
     /// Expected values come from the upstream pydantic models.

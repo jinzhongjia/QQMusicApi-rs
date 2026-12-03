@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use crate::credential::Credential;
 use crate::error::{Error, Result};
+use crate::models::base::FavStatusResponse;
 use crate::models::song::{
     GetCdnDispatchResponse, GetFavNumResponse, GetOtherVersionResponse, GetProducerResponse, GetRelatedMvResponse,
     GetRelatedSonglistResponse, GetSheetResponse, GetSimilarSongResponse, GetSongDetailResponse, GetSongLabelsResponse,
@@ -583,6 +584,13 @@ impl SongApi {
     pub fn get_fav_num(&self, song_ids: &[i64]) -> CgiRequest<GetFavNumResponse> {
         self.cgi("music.musicasset.SongFavRead", "GetSongFansNumberById", json!({"v_songId": song_ids}))
     }
+
+    /// Check whether songs are liked by the logged-in user (`music.musicasset.SongFavRead :: IsSongFanByMid`).
+    pub fn is_fav_by_mid(&self, song_mids: &[&str], credential: Option<Credential>) -> CgiRequest<FavStatusResponse> {
+        self.cgi("music.musicasset.SongFavRead", "IsSongFanByMid", json!({"v_songMid": song_mids}))
+            .require_login(true)
+            .credential_opt(credential)
+    }
 }
 
 fn sheet_comm() -> Vec<(&'static str, &'static str)> {
@@ -739,6 +747,13 @@ mod tests {
         let _ = client.song().get_labels(1).await.unwrap();
         let _ = client.song().get_fav_num(&[1, 2]).await.unwrap();
         assert_eq!(last_req0(&mock)["param"], json!({"v_songId": [1, 2]}));
+        let (authed, authed_mock) = logged_in_client();
+        push_cgi(&authed_mock, json!({"m_fan": {"m1": true, "m2": false}}));
+        let fav = authed.song().is_fav_by_mid(&["m1", "m2"], None).await.unwrap();
+        assert!(fav.is_fav("m1") && !fav.is_fav("m2"));
+        assert_eq!(last_req0(&authed_mock)["module"], "music.musicasset.SongFavRead");
+        assert_eq!(last_req0(&authed_mock)["method"], "IsSongFanByMid");
+        assert_eq!(last_req0(&authed_mock)["param"], json!({"v_songMid": ["m1", "m2"]}));
         let _ = client.song().get_cdn_dispatch().await.unwrap();
         assert_eq!(last_req0(&mock)["param"]["use_new_domain"], 1);
         let _ = client.song().has_sheet("m").await.unwrap();

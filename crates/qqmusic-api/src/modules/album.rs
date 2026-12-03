@@ -1,12 +1,25 @@
 //! Album APIs.
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::IdOrMid;
 use crate::credential::Credential;
 use crate::models::album::{AlbumFavWriteResponse, GetAlbumDetailResponse, GetAlbumSongResponse, GetNewAlbumResponse};
+use crate::models::base::FavStatusResponse;
 use crate::pagination::{OffsetStrategy, Paged};
 use crate::request::CgiRequest;
+
+/// Maximum safe JS integer (`2^53 - 1`); larger uins (e.g. WeChat ids) are passed as strings.
+const MAX_SAFE_JS_INT: i64 = 9_007_199_254_740_991;
+
+fn album_status_owner(uin: &str) -> Value {
+    if let Ok(value) = uin.parse::<i64>()
+        && (0..=MAX_SAFE_JS_INT).contains(&value)
+    {
+        return json!(value);
+    }
+    json!(uin)
+}
 
 api_module! {
     /// Album APIs.
@@ -75,6 +88,18 @@ impl AlbumApi {
         credential: Option<Credential>,
     ) -> CgiRequest<AlbumFavWriteResponse> {
         self.fav_write_by_mid("CancelFavAlbum", album_mids, credential)
+    }
+
+    /// Check whether albums are favourited by the logged-in user (`music.musicasset.AlbumFavRead :: IsAlbumFan`).
+    pub fn is_fav(&self, album_mids: &[&str], credential: Option<Credential>) -> CgiRequest<FavStatusResponse> {
+        let uin = credential.as_ref().map_or_else(|| self.client.credential().uin(), Credential::uin);
+        self.cgi(
+            "music.musicasset.AlbumFavRead",
+            "IsAlbumFan",
+            json!({"uin": album_status_owner(&uin), "v_albumMid": album_mids}),
+        )
+        .require_login(true)
+        .credential_opt(credential)
     }
 
     fn fav_write(
@@ -154,5 +179,20 @@ mod tests {
         let res = client.album().del_fav_album_by_mid(&["bad"], Some(Credential::new(42, "k"))).await.unwrap();
         assert!(!res.success());
         assert_eq!(last_req0(&mock)["method"], "CancelFavAlbum");
+
+        push_cgi(&mock, json!({"m_fan": {"002MAeob": true}}));
+        let fan = client.album().is_fav(&["002MAeob"], Some(Credential::new(42, "k"))).await.unwrap();
+        assert!(fan.is_fav("002MAeob"));
+        assert_eq!(last_req0(&mock)["module"], "music.musicasset.AlbumFavRead");
+        assert_eq!(last_req0(&mock)["method"], "IsAlbumFan");
+        assert_eq!(last_req0(&mock)["param"], json!({"uin": 42, "v_albumMid": ["002MAeob"]}));
+
+        // Large uin exceeding JS MAX_SAFE_INTEGER falls back to string.
+        let mut big = Credential::new(1, "k");
+        big.str_musicid = "9007199254740993".into();
+        push_cgi(&mock, json!({"m_fan": {"002MAeob": false}}));
+        let fan = client.album().is_fav(&["002MAeob"], Some(big)).await.unwrap();
+        assert!(!fan.is_fav("002MAeob"));
+        assert_eq!(last_req0(&mock)["param"]["uin"], "9007199254740993");
     }
 }

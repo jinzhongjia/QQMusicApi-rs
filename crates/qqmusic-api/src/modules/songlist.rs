@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::credential::Credential;
 use crate::error::Result;
+use crate::models::base::FavStatusResponse;
 use crate::models::songlist::{
     CreateDeleteSonglistResp, GetCategorySonglistsResponse, GetSonglistCategoriesResponse, GetSonglistDetailResponse,
     SonglistInfo,
@@ -334,6 +335,13 @@ impl SonglistApi {
         self.edit(params, credential).send().await
     }
 
+    /// Check whether playlists are subscribed by the logged-in user (`music.musicasset.PlaylistFavRead :: IsPlaylistFan`).
+    pub fn is_fav(&self, tids: &[i64], credential: Option<Credential>) -> CgiRequest<FavStatusResponse> {
+        self.cgi("music.musicasset.PlaylistFavRead", "IsPlaylistFan", json!({"v_tid": tids}))
+            .require_login(true)
+            .credential_opt(credential)
+    }
+
     /// Add `(song_id, song_type)` pairs, `song_type` being the `Song.type` of
     /// read APIs. `Ok(false)` when nothing changed.
     pub async fn add_songs(
@@ -643,5 +651,12 @@ mod tests {
                 "dirShow": 2,
             })
         );
+
+        push_cgi(&mock, json!({"m_fan": {"99": true, "100": false}}));
+        let fan = client.songlist().is_fav(&[99, 100], None).await.unwrap();
+        assert!(fan.is_fav_id(99) && !fan.is_fav_id(100));
+        assert_eq!(last_req0(&mock)["module"], "music.musicasset.PlaylistFavRead");
+        assert_eq!(last_req0(&mock)["method"], "IsPlaylistFan");
+        assert_eq!(last_req0(&mock)["param"], json!({"v_tid": [99, 100]}));
     }
 }

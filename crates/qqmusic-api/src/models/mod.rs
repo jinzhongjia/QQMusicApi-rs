@@ -18,4 +18,4 @@ pub mod sound_power;
 pub mod top;
 pub mod user;
 
-pub use base::{Album, CoverSize, File, Mv, Pay, Singer, Song, SongList};
+pub use base::{Album, CoverSize, FavStatusResponse, File, Mv, Pay, Singer, Song, SongList};

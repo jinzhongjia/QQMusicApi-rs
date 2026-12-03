@@ -2,10 +2,11 @@
 
 use serde_json::{Value, json};
 
+use crate::credential::Credential;
 use crate::models::singer::{
     HomepageHeaderResponse, HomepageTabDetailResponse, SimilarSingerResponse, SingerAlbumListResponse,
-    SingerDetailResponse, SingerIndexPageResponse, SingerMvListResponse, SingerMvTagResponse, SingerSongListResponse,
-    SingerTypeListResponse,
+    SingerDetailResponse, SingerFollowStatusResponse, SingerFollowWriteResponse, SingerIndexPageResponse,
+    SingerMvListResponse, SingerMvTagResponse, SingerSongListResponse, SingerTypeListResponse,
 };
 use crate::pagination::{FnStrategy, OffsetStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
@@ -323,6 +324,55 @@ impl SingerApi {
                 .count(|r: &SingerMvListResponse| Some(r.mv_list.len() as i64)),
         )
     }
+
+    /// Query follow status for one or more singers via Web `ag-1`
+    /// (`Concern.ConcernSystemServer :: cgi_qry_concern_status`, login required).
+    pub fn is_followed(&self, mids: &[&str], credential: Option<Credential>) -> CgiRequest<SingerFollowStatusResponse> {
+        let users: Vec<Value> = mids.iter().map(|mid| json!({"userid": mid, "usertype": 1})).collect();
+        self.cgi(
+            "Concern.ConcernSystemServer",
+            "cgi_qry_concern_status",
+            json!({
+                "vec_userinfo": users,
+                "opertype": 5,
+                "encrypt_singerid": 1,
+            }),
+        )
+        .ag1(true)
+        .require_login(true)
+        .credential_opt(credential)
+    }
+
+    /// Follow a singer via Web `ag-1` (`Concern.ConcernSystemServer :: cgi_concern_user_v2`, login required).
+    pub fn follow(&self, mid: &str, credential: Option<Credential>) -> CgiRequest<SingerFollowWriteResponse> {
+        self.concern_write(mid, true, credential)
+    }
+
+    /// Unfollow a singer via Web `ag-1` (`Concern.ConcernSystemServer :: cgi_concern_user_v2`, login required).
+    pub fn unfollow(&self, mid: &str, credential: Option<Credential>) -> CgiRequest<SingerFollowWriteResponse> {
+        self.concern_write(mid, false, credential)
+    }
+
+    fn concern_write(
+        &self,
+        mid: &str,
+        follow: bool,
+        credential: Option<Credential>,
+    ) -> CgiRequest<SingerFollowWriteResponse> {
+        self.cgi(
+            "Concern.ConcernSystemServer",
+            "cgi_concern_user_v2",
+            json!({
+                "opertype": if follow { 0 } else { 1 },
+                "source": 0,
+                "userinfo": {"userid": mid, "usertype": 1},
+                "encrypt_singerid": 1,
+            }),
+        )
+        .ag1(true)
+        .require_login(true)
+        .credential_opt(credential)
+    }
 }
 
 #[cfg(test)]
@@ -437,5 +487,32 @@ mod tests {
         let mvs = client.singer().get_mv_list("m", 10, 1, OrderType::Hot, Some(2)).collect_items(None).await.unwrap();
         assert_eq!(mvs[0].id, 3);
         assert_eq!(last_req0(&mock)["param"]["tagid"], 2);
+    }
+
+    #[tokio::test]
+    async fn follow_status_and_mutation_use_ag1() {
+        let (client, mock) = logged_in_client();
+        push_ag1_cgi(&mock, json!({"map_singer_status": {"0025NhlN2yWrP4": true}}));
+        let status = client.singer().is_followed(&["0025NhlN2yWrP4"], None).await.unwrap();
+        assert!(status.is_followed("0025NhlN2yWrP4"));
+        let req_raw = mock.last_request().unwrap();
+        assert_eq!(req_raw.query_param("encoding"), Some("ag-1"));
+        let req = last_req0(&mock);
+        assert_eq!(req["module"], "Concern.ConcernSystemServer");
+        assert_eq!(req["method"], "cgi_qry_concern_status");
+        assert_eq!(
+            req["param"],
+            json!({"vec_userinfo": [{"userid": "0025NhlN2yWrP4", "usertype": 1}], "opertype": 5, "encrypt_singerid": 1})
+        );
+
+        push_ag1_cgi(&mock, json!({"code": 0}));
+        let followed = client.singer().follow("0025NhlN2yWrP4", None).await.unwrap();
+        assert_eq!(followed.code, 0);
+        assert_eq!(last_req0(&mock)["method"], "cgi_concern_user_v2");
+        assert_eq!(last_req0(&mock)["param"]["opertype"], 0);
+
+        push_ag1_cgi(&mock, json!({"code": 0}));
+        client.singer().unfollow("0025NhlN2yWrP4", None).await.unwrap();
+        assert_eq!(last_req0(&mock)["param"]["opertype"], 1);
     }
 }
