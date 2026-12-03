@@ -1,8 +1,10 @@
 //! Playlist models.
 
 use serde::Serialize;
+use std::collections::HashSet;
 
 use super::base::{Song, SongList};
+use super::recommend::RecommendSonglistItem;
 use crate::FromJson;
 use crate::pagination::PageItems;
 
@@ -20,6 +22,16 @@ pub struct SonglistCreator {
     pub encrypt_uin: String,
 }
 
+/// Tag attached to a playlist.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct SonglistTag {
+    /// Tag id.
+    pub id: i64,
+    /// Tag name.
+    pub name: String,
+}
+
 /// Playlist info.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
 #[json(default)]
@@ -30,6 +42,14 @@ pub struct SonglistInfo {
     pub songlist: SongList,
     /// Creator.
     pub creator: SonglistCreator,
+    /// Secondary cover URL.
+    pub picurl2: String,
+    /// Visibility flag (`1` public, `2` private).
+    #[json(alias("dir_show", "dirShow"))]
+    pub dir_show: i64,
+    /// Playlist tags.
+    #[json(alias = "tag")]
+    pub tags: Vec<SonglistTag>,
 }
 
 /// `get_detail` response.
@@ -83,6 +103,81 @@ pub struct CreateDeleteSonglistResp {
     pub name: String,
 }
 
+/// Single playlist category entry.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct SonglistCategory {
+    /// Category id.
+    #[json(alias = "item_id")]
+    pub id: i64,
+    /// Category name.
+    #[json(alias = "item_name")]
+    pub name: String,
+    /// Category description.
+    #[json(alias = "item_desc")]
+    pub desc: String,
+    /// New marker.
+    #[json(alias = "item_new")]
+    pub is_new: i64,
+    /// Share flag.
+    #[json(alias = "item_share")]
+    pub share: i64,
+}
+
+/// Group of playlist categories (e.g. language, genre, mood).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct SonglistCategoryGroup {
+    /// Group id.
+    pub group_id: i64,
+    /// Group display name.
+    pub group_name: String,
+    /// Categories in this group.
+    pub items: Vec<SonglistCategory>,
+}
+
+/// `get_categories` response (`music.web_category_svr :: get_hot_category`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct GetSonglistCategoriesResponse {
+    /// Category groups.
+    #[json(alias = "category")]
+    pub groups: Vec<SonglistCategoryGroup>,
+}
+
+impl GetSonglistCategoriesResponse {
+    /// Flatten all valid categories (`id > 0`, non-empty `name`), deduplicated by `id`.
+    pub fn items(&self) -> Vec<&SonglistCategory> {
+        let mut seen = HashSet::new();
+        self.groups
+            .iter()
+            .flat_map(|group| group.items.iter())
+            .filter(|item| item.id > 0 && !item.name.is_empty() && seen.insert(item.id))
+            .collect()
+    }
+}
+
+/// `get_by_category` response (`music.playlist.PlayListCategory :: get_category_content`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct GetCategorySonglistsResponse {
+    /// Return code (`0` = ok).
+    pub retcode: i64,
+    /// Total playlists in this category.
+    #[json(path = "$.content.total_cnt")]
+    pub total: i64,
+    /// Playlists in this page.
+    #[json(path = "$.content.v_item[*].basic")]
+    pub songlists: Vec<RecommendSonglistItem>,
+}
+
+impl PageItems for GetCategorySonglistsResponse {
+    type Item = RecommendSonglistItem;
+    fn into_items(self) -> Vec<RecommendSonglistItem> {
+        self.songlists
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,7 +187,11 @@ mod tests {
     #[test]
     fn songlist_models() {
         let detail: GetSonglistDetailResponse = from_value(&json!({
-            "dirinfo": {"id": 7, "title": "t", "creator": {"musicid": 1, "nick": "n"}},
+            "dirinfo": {
+                "id": 7, "title": "t", "picurl2": "p2", "dir_show": 2,
+                "tag": [{"id": 11, "name": "流行"}],
+                "creator": {"musicid": 1, "nick": "n"}
+            },
             "songlist_size": 1,
             "songlist": [{"id": 1, "mid": "a"}],
             "total_song_num": 9,
@@ -100,11 +199,37 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(detail.info.songlist.id, 7);
+        assert_eq!(detail.info.picurl2, "p2");
+        assert_eq!(detail.info.dir_show, 2);
+        assert_eq!(detail.info.tags, vec![SonglistTag { id: 11, name: "流行".into() }]);
         assert_eq!(detail.info.creator.nick, "n");
         assert_eq!((detail.size, detail.total, detail.hasmore), (1, 9, 1));
         assert_eq!(detail.into_items()[0].mid, "a");
         let created: CreateDeleteSonglistResp =
             from_value(&json!({"retCode": 0, "result": {"tid": 5, "dirId": 3, "dirName": "x"}})).unwrap();
         assert_eq!((created.id, created.dirid, created.name.as_str()), (5, 3, "x"));
+
+        let cats: GetSonglistCategoriesResponse = from_value(&json!({
+            "category": [
+                {"group_id": 1, "group_name": "语种", "items": [{"item_id": 165, "item_name": "国语"}, {"item_id": 0, "item_name": "skip"}]},
+                {"group_id": 2, "group_name": "热门", "items": [{"item_id": 165, "item_name": "dup"}, {"item_id": 167, "item_name": "英语"}]}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(cats.groups.len(), 2);
+        let flat: Vec<i64> = cats.items().into_iter().map(|c| c.id).collect();
+        assert_eq!(flat, vec![165, 167]);
+
+        let by_cat: GetCategorySonglistsResponse = from_value(&json!({
+            "retcode": 0,
+            "content": {
+                "total_cnt": 50,
+                "v_item": [{"basic": {"tid": 9, "title": "华语精选", "cover": {"big_url": "https://img/9.jpg"}}}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(by_cat.total, 50);
+        let items = by_cat.into_items();
+        assert_eq!((items[0].id, items[0].picurl.as_str()), (9, "https://img/9.jpg"));
     }
 }

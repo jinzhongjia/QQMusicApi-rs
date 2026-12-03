@@ -107,9 +107,30 @@ impl PageItems for RadarRecommendResponse {
     }
 }
 
+fn extract_playlist_cover(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if map.get("picurl").and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+        return;
+    }
+    let url = map
+        .get("cover")
+        .and_then(Value::as_object)
+        .and_then(|cover| {
+            ["default_url", "big_url", "medium_url", "small_url"]
+                .into_iter()
+                .find_map(|k| cover.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()))
+        })
+        .map(str::to_owned);
+    if let Some(url) = url {
+        map.insert("picurl".into(), Value::String(url));
+    }
+}
+
 /// Recommended playlist.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
-#[json(default)]
+#[json(default, preprocess = "extract_playlist_cover")]
 pub struct RecommendSonglistItem {
     /// Id.
     #[json(alias("id", "tid", "dissid"))]
@@ -124,7 +145,7 @@ pub struct RecommendSonglistItem {
     #[json(alias("desc", "description"))]
     pub desc: String,
     /// Cover URL.
-    #[json(path = "$.cover.default_url")]
+    #[json(alias("picurl", "logo", "cover_url"))]
     pub picurl: String,
     /// Songs.
     #[json(alias("song_cnt", "songnum", "songNum"))]
@@ -215,12 +236,16 @@ mod tests {
         assert!(radar.has_more);
         assert_eq!(radar.songs[0].mid, "a");
         let lists: RecommendSonglistResponse = from_value(&json!({
-            "List": [{"Playlist": {"basic": {"tid": 7, "title": "t", "cover": {"default_url": "u"}, "play_cnt": 10, "creator": {"nick": "n"}}}}],
+            "List": [
+                {"Playlist": {"basic": {"tid": 7, "title": "t", "cover": {"default_url": "u"}, "play_cnt": 10, "creator": {"nick": "n"}}}},
+                {"Playlist": {"basic": {"tid": 8, "title": "t2", "cover": {"default_url": "", "big_url": "u2"}}}}
+            ],
             "HasMore": true, "FromLimit": 25
         }))
         .unwrap();
         let first = &lists.songlists[0];
         assert_eq!((first.id, first.picurl.as_str(), first.listennum, first.creator_nick.as_str()), (7, "u", 10, "n"));
+        assert_eq!(lists.songlists[1].picurl, "u2");
         let new: RecommendNewSongResponse =
             from_value(&json!({"songlist": [{"id": 1, "mid": "a"}], "type": 5, "songTagInfoList": [{"tag": "x"}]}))
                 .unwrap();

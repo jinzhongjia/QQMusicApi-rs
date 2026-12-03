@@ -7,6 +7,8 @@ use crate::models::recommend::{
     GuessRecommendResponse, RadarRecommendResponse, RecommendFeedCardResponse, RecommendNewSongResponse,
     RecommendSonglistResponse,
 };
+use crate::models::songlist::GetSonglistDetailResponse;
+use crate::modules::songlist::DAILY_RECOMMEND_DIRID;
 use crate::pagination::{CursorStrategy, FnStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
 
@@ -168,6 +170,11 @@ impl RecommendApi {
     pub fn get_recommend_newsong(&self, song_type: i64) -> CgiRequest<RecommendNewSongResponse> {
         self.cgi("newsong.NewSongServer", "get_new_song_info", json!({"type": song_type}))
     }
+
+    /// Daily recommended songs for the logged-in user (`dirid = 202`).
+    pub fn get_daily_songs(&self, credential: Option<Credential>) -> CgiRequest<GetSonglistDetailResponse> {
+        self.client.songlist().get_ai_diss_info(DAILY_RECOMMEND_DIRID, credential)
+    }
 }
 
 #[cfg(test)]
@@ -225,5 +232,14 @@ mod tests {
         push_cgi(&mock, json!({"type": 5}));
         client.recommend().get_recommend_newsong(5).await.unwrap();
         assert_eq!(last_req0(&mock)["param"], json!({"type": 5}));
+
+        let (authed, authed_mock) = logged_in_client();
+        push_cgi(&authed_mock, json!({"songlist": [{"id": 9, "mid": "daily"}]}));
+        let daily = authed.recommend().get_daily_songs(None).await.unwrap();
+        assert_eq!(daily.songs[0].mid, "daily");
+        let req = last_req0(&authed_mock);
+        assert_eq!(req["module"], "music.srfDissInfo.aiDissInfo");
+        assert_eq!(req["method"], "uniform_get_Dissinfo");
+        assert_eq!(req["param"], json!({"dirid": 202, "optype": 3, "tag": 1, "userinfo": 0, "pic_dpi": 300}));
     }
 }

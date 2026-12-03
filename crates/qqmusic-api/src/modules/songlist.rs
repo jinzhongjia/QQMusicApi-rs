@@ -4,12 +4,21 @@ use serde_json::{Value, json};
 
 use crate::credential::Credential;
 use crate::error::Result;
-use crate::models::songlist::{CreateDeleteSonglistResp, GetSonglistDetailResponse};
-use crate::pagination::{OffsetStrategy, Paged};
+use crate::models::songlist::{
+    CreateDeleteSonglistResp, GetCategorySonglistsResponse, GetSonglistCategoriesResponse, GetSonglistDetailResponse,
+    SonglistInfo,
+};
+use crate::pagination::{OffsetStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
 
 /// Dir id of the "I like" playlist.
 pub const LIKE_DIRID: i64 = 201;
+
+/// Dir id of the "Daily Recommendations" playlist (`uniform_get_Dissinfo`).
+pub const DAILY_RECOMMEND_DIRID: i64 = 202;
+
+/// Default bitmask for [`SonglistApi::edit`] updating name, description, covers, tags, and visibility.
+pub const EDIT_SONGLIST_MASK_ALL: i64 = 95;
 
 /// Error code returned when the songs are already (not) in the playlist.
 const NOOP_CODE: i64 = 80092;
@@ -52,6 +61,92 @@ pub struct SonglistDetailOptions {
 impl Default for SonglistDetailOptions {
     fn default() -> Self {
         Self { dirid: 0, num: 10, page: 1, onlysong: false, tag: true, userinfo: true }
+    }
+}
+
+/// Parameters of [`SonglistApi::edit`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditSonglistParams {
+    /// Directory id (`dirId`) of the owned playlist.
+    pub dirid: i64,
+    /// New title (`dirNewName`).
+    pub name: String,
+    /// New description (`dirNewDesc`).
+    pub desc: String,
+    /// Primary cover URL (`dirNewPicUrl`).
+    pub pic_url: String,
+    /// Secondary cover URL (`dirNewPicUrl2`).
+    pub pic_url2: String,
+    /// Playlist tag ids (`dirNewtaglist`, comma-separated).
+    pub tags: Vec<i64>,
+    /// Visibility (`dirShow`: `1` public, `2` private).
+    pub dir_show: i64,
+    /// Field update bitmask (`mask`, default [`EDIT_SONGLIST_MASK_ALL`] = `95`).
+    pub mask: i64,
+}
+
+impl EditSonglistParams {
+    /// Create edit parameters starting from the playlist's current metadata.
+    pub fn from_info(info: &SonglistInfo) -> Self {
+        Self {
+            dirid: info.songlist.dirid,
+            name: info.songlist.title.clone(),
+            desc: info.songlist.desc.clone(),
+            pic_url: info.songlist.picurl.clone(),
+            pic_url2: info.picurl2.clone(),
+            tags: info.tags.iter().map(|t| t.id).filter(|&id| id > 0).collect(),
+            dir_show: if info.dir_show == 0 { 1 } else { info.dir_show },
+            mask: EDIT_SONGLIST_MASK_ALL,
+        }
+    }
+
+    /// Set the playlist title.
+    #[must_use]
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Set the playlist description.
+    #[must_use]
+    pub fn with_desc(mut self, desc: impl Into<String>) -> Self {
+        self.desc = desc.into();
+        self
+    }
+
+    /// Set the primary cover URL.
+    #[must_use]
+    pub fn with_pic_url(mut self, url: impl Into<String>) -> Self {
+        self.pic_url = url.into();
+        self
+    }
+
+    /// Set the secondary cover URL.
+    #[must_use]
+    pub fn with_pic_url2(mut self, url: impl Into<String>) -> Self {
+        self.pic_url2 = url.into();
+        self
+    }
+
+    /// Set the playlist tag ids.
+    #[must_use]
+    pub fn with_tags(mut self, tags: Vec<i64>) -> Self {
+        self.tags = tags;
+        self
+    }
+
+    /// Toggle private (`dirShow = 2`) vs public (`dirShow = 1`) visibility.
+    #[must_use]
+    pub fn with_private(mut self, is_private: bool) -> Self {
+        self.dir_show = if is_private { 2 } else { 1 };
+        self
+    }
+
+    /// Override the field bitmask (`mask`).
+    #[must_use]
+    pub fn with_mask(mut self, mask: i64) -> Self {
+        self.mask = mask;
+        self
     }
 }
 
@@ -116,6 +211,59 @@ impl SonglistApi {
         )
     }
 
+    /// Hot playlist categories (`music.web_category_svr :: get_hot_category`).
+    pub fn get_categories(&self) -> CgiRequest<GetSonglistCategoriesResponse> {
+        self.cgi("music.web_category_svr", "get_hot_category", json!({"qq": ""}))
+    }
+
+    /// Playlists in a category (1-based `page`, `size` items per page).
+    pub fn get_by_category(&self, category_id: i64, page: i64, size: i64) -> Paged<GetCategorySonglistsResponse> {
+        let zero_page = (page - 1).max(0);
+        Paged::new(
+            self.cgi(
+                "music.playlist.PlayListCategory",
+                "get_category_content",
+                json!({
+                    "caller": "0",
+                    "category_id": category_id,
+                    "page": zero_page,
+                    "size": size,
+                    "use_page": 1,
+                }),
+            ),
+            PageStrategy::new("page")
+                .start_page(0)
+                .page_size(size)
+                .has_more(|r: &GetCategorySonglistsResponse| r.songlists.is_empty().then_some(false))
+                .total(|r: &GetCategorySonglistsResponse| Some(r.total))
+                .count(|r: &GetCategorySonglistsResponse| Some(r.songlists.len() as i64)),
+        )
+    }
+
+    /// Fetch an AI or owned playlist by `dirid` (`music.srfDissInfo.aiDissInfo :: uniform_get_Dissinfo`).
+    ///
+    /// Use [`DAILY_RECOMMEND_DIRID`] (`202`) for daily recommended songs, or an owned
+    /// playlist's `dirid` to retrieve editable metadata (`title`, `desc`, `picurl`, `dir_show`, `tags`).
+    pub fn get_ai_diss_info(
+        &self,
+        dirid: i64,
+        credential: Option<Credential>,
+    ) -> CgiRequest<GetSonglistDetailResponse> {
+        self.cgi(
+            "music.srfDissInfo.aiDissInfo",
+            "uniform_get_Dissinfo",
+            json!({
+                "dirid": dirid,
+                "optype": 3,
+                "tag": 1,
+                "userinfo": 0,
+                "pic_dpi": 300,
+            }),
+        )
+        .require_login(true)
+        .credential_opt(credential)
+    }
+
     /// Create a playlist (login required).
     pub fn create(&self, dirname: &str, credential: Option<Credential>) -> CgiRequest<CreateDeleteSonglistResp> {
         self.create_with(dirname, false, credential)
@@ -144,6 +292,46 @@ impl SonglistApi {
         self.cgi("music.musicasset.PlaylistBaseWrite", "DelPlaylist", json!({"dirId": dirid}))
             .require_login(true)
             .credential_opt(credential)
+    }
+
+    /// Edit an owned playlist's metadata (`music.musicasset.PlaylistBaseWrite :: EditPlaylist`).
+    pub fn edit(
+        &self,
+        params: EditSonglistParams,
+        credential: Option<Credential>,
+    ) -> CgiRequest<CreateDeleteSonglistResp> {
+        let tags = params.tags.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        self.cgi(
+            "music.musicasset.PlaylistBaseWrite",
+            "EditPlaylist",
+            json!({
+                "dirId": params.dirid,
+                "mask": params.mask,
+                "dirNewName": params.name,
+                "dirNewDesc": params.desc,
+                "dirNewPicUrl": params.pic_url,
+                "dirNewPicUrl2": params.pic_url2,
+                "dirNewtaglist": tags,
+                "dirShow": params.dir_show,
+            }),
+        )
+        .require_login(true)
+        .credential_opt(credential)
+    }
+
+    /// Rename an owned playlist while preserving its existing description, cover, tags, and visibility.
+    pub async fn rename(
+        &self,
+        dirid: i64,
+        new_name: &str,
+        credential: Option<Credential>,
+    ) -> Result<CreateDeleteSonglistResp> {
+        let detail = self.get_ai_diss_info(dirid, credential.clone()).send().await?;
+        let mut params = EditSonglistParams::from_info(&detail.info).with_name(new_name);
+        if params.dirid == 0 {
+            params.dirid = dirid;
+        }
+        self.edit(params, credential).send().await
     }
 
     /// Add `(song_id, song_type)` pairs, `song_type` being the `Song.type` of
@@ -388,5 +576,72 @@ mod tests {
         assert_eq!(mock.request_count(), 0);
         push_cgi(&mock, json!({"retCode": 0}));
         assert!(client.songlist().like_song(&[(1, 0)], Some(Credential::new(1, "k"))).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn categories_and_category_paging() {
+        let (client, mock) = mock_client();
+        push_cgi(
+            &mock,
+            json!({"category": [{"group_id": 1, "group_name": "语种", "items": [{"item_id": 165, "item_name": "国语"}]}]}),
+        );
+        let cats = client.songlist().get_categories().await.unwrap();
+        assert_eq!(cats.items().len(), 1);
+        assert_eq!(last_req0(&mock)["module"], "music.web_category_svr");
+        assert_eq!(last_req0(&mock)["method"], "get_hot_category");
+        assert_eq!(last_req0(&mock)["param"], json!({"qq": ""}));
+
+        push_cgi(
+            &mock,
+            json!({"retcode": 0, "content": {"total_cnt": 3, "v_item": [{"basic": {"tid": 1}}, {"basic": {"tid": 2}}]}}),
+        );
+        push_cgi(&mock, json!({"retcode": 0, "content": {"total_cnt": 3, "v_item": [{"basic": {"tid": 3}}]}}));
+        let lists = client.songlist().get_by_category(165, 1, 2).collect_items(None).await.unwrap();
+        assert_eq!(lists.len(), 3);
+        assert_eq!(last_req0(&mock)["module"], "music.playlist.PlayListCategory");
+        assert_eq!(last_req0(&mock)["method"], "get_category_content");
+        assert_eq!(
+            last_req0(&mock)["param"],
+            json!({"caller": "0", "category_id": 165, "page": 1, "size": 2, "use_page": 1})
+        );
+    }
+
+    #[tokio::test]
+    async fn ai_diss_info_edit_and_rename() {
+        let (client, mock) = logged_in_client();
+        push_cgi(
+            &mock,
+            json!({
+                "dirinfo": {
+                    "dirid": 7,
+                    "title": "旧名",
+                    "desc": "简介",
+                    "picurl": "https://img/cover.jpg",
+                    "picurl2": "",
+                    "dir_show": 2,
+                    "tag": [{"id": 11, "name": "流行"}, {"id": 22, "name": "华语"}]
+                },
+                "songlist": [{"id": 1, "mid": "m"}]
+            }),
+        );
+        push_cgi(&mock, json!({"retCode": 0, "result": {"tid": 99, "dirId": 7, "dirName": "新名"}}));
+        let renamed = client.songlist().rename(7, "新名", None).await.unwrap();
+        assert_eq!((renamed.id, renamed.dirid, renamed.name.as_str()), (99, 7, "新名"));
+        let req = last_req0(&mock);
+        assert_eq!(req["module"], "music.musicasset.PlaylistBaseWrite");
+        assert_eq!(req["method"], "EditPlaylist");
+        assert_eq!(
+            req["param"],
+            json!({
+                "dirId": 7,
+                "mask": 95,
+                "dirNewName": "新名",
+                "dirNewDesc": "简介",
+                "dirNewPicUrl": "https://img/cover.jpg",
+                "dirNewPicUrl2": "",
+                "dirNewtaglist": "11,22",
+                "dirShow": 2,
+            })
+        );
     }
 }
