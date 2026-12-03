@@ -118,7 +118,23 @@ impl SonglistApi {
 
     /// Create a playlist (login required).
     pub fn create(&self, dirname: &str, credential: Option<Credential>) -> CgiRequest<CreateDeleteSonglistResp> {
-        self.cgi("music.musicasset.PlaylistBaseWrite", "AddPlaylist", json!({"dirName": dirname}))
+        self.create_with(dirname, false, credential)
+    }
+
+    /// Create a public or private playlist (login required).
+    ///
+    /// When `is_private` is `true`, sets `dirShow = 2` so the playlist is private.
+    pub fn create_with(
+        &self,
+        dirname: &str,
+        is_private: bool,
+        credential: Option<Credential>,
+    ) -> CgiRequest<CreateDeleteSonglistResp> {
+        let mut param = json!({"dirName": dirname});
+        if is_private {
+            param["dirShow"] = json!(2);
+        }
+        self.cgi("music.musicasset.PlaylistBaseWrite", "AddPlaylist", param)
             .require_login(true)
             .credential_opt(credential)
     }
@@ -281,6 +297,11 @@ mod tests {
         push_cgi(&mock, json!({"retCode": 0, "result": {"tid": 9, "dirId": 3, "dirName": "x"}}));
         let created = client.songlist().create("x", None).await.unwrap();
         assert_eq!(created.id, 9);
+        assert_eq!(last_req0(&mock)["param"], json!({"dirName": "x"}));
+        push_cgi(&mock, json!({"retCode": 0, "result": {"tid": 10, "dirId": 4, "dirName": "secret"}}));
+        let private_created = client.songlist().create_with("secret", true, None).await.unwrap();
+        assert_eq!(private_created.id, 10);
+        assert_eq!(last_req0(&mock)["param"], json!({"dirName": "secret", "dirShow": 2}));
         push_cgi(&mock, json!({"retCode": 0}));
         client.songlist().delete(3, None).await.unwrap();
         assert_eq!(last_req0(&mock)["param"], json!({"dirId": 3}));

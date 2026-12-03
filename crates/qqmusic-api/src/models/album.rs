@@ -142,12 +142,15 @@ pub struct AlbumFavWriteResponse {
     /// Failed ids.
     #[json(alias = "v_failedAlbumId")]
     pub failed_album_id: Vec<i64>,
+    /// Failed mids.
+    #[json(alias = "v_failedAlbumMid")]
+    pub failed_album_mid: Vec<String>,
 }
 
 impl AlbumFavWriteResponse {
     /// Whether every album was written.
     pub fn success(&self) -> bool {
-        self.result == 0 && self.failed_album_id.is_empty()
+        self.result == 0 && self.failed_album_id.is_empty() && self.failed_album_mid.is_empty()
     }
 }
 
@@ -200,6 +203,9 @@ mod tests {
         assert_eq!(songs.into_items()[0].mid, "a");
         let fav: AlbumFavWriteResponse = from_value(&json!({"result": 0, "v_failedAlbumId": [3]})).unwrap();
         assert!(!fav.success());
+        let fav_mid: AlbumFavWriteResponse =
+            from_value(&json!({"result": 0, "v_failedAlbumMid": ["002MAeob"]})).unwrap();
+        assert!(!fav_mid.success());
         assert!(AlbumFavWriteResponse::default().success());
     }
 }

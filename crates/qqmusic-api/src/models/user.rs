@@ -263,6 +263,9 @@ pub struct UserHomepageBaseInfo {
     /// Avatar.
     #[json(alias = "Avatar")]
     pub avatar: String,
+    /// Large avatar URL.
+    #[json(alias = "BigAvatar")]
+    pub big_avatar: String,
     /// Background image.
     #[json(alias = "BackgroundImage")]
     pub background_image: String,
@@ -289,6 +292,34 @@ pub struct UserHomepageResponse {
     pub tab_detail: Map<String, Value>,
 }
 
+/// Basic profile returned by `music.UserInfo.userInfoServer :: GetLoginUserInfo`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct LoginUserInfo {
+    /// Display nickname.
+    #[json(alias("nick", "nickname"))]
+    pub nick: String,
+    /// Avatar URL.
+    #[json(alias("headurl", "logo", "picurl", "headpic", "avatar"))]
+    pub avatar: String,
+    /// User id / uin.
+    #[json(alias("uin", "musicid"))]
+    pub uin: String,
+    /// Encrypted uin.
+    #[json(alias("encrypt_uin", "encryptUin", "euin"))]
+    pub encrypt_uin: String,
+}
+
+/// `get_login_info` response.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct LoginUserInfoResponse {
+    /// Parsed user info fields from `$.info`.
+    pub info: LoginUserInfo,
+    /// Raw `$.info` map for any extra server fields.
+    #[json(alias = "info")]
+    pub raw_info: Map<String, Value>,
+}
 /// VIP identity.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
 #[json(default)]
@@ -650,8 +681,18 @@ mod tests {
         assert_eq!((vip.max_dir_num, vip.identity.huge_vip, vip.identity.next_level), (10, 1, 2));
         assert_eq!(vip.userinfo.buy_url, "u");
         let home: UserHomepageResponse =
-            from_value(&json!({"Info": {"BaseInfo": {"Name": "n"}, "IsFollowed": 1}, "TabDetail": {"x": 1}})).unwrap();
+            from_value(&json!({"Info": {"BaseInfo": {"Name": "n", "BigAvatar": "https://img/big.jpg"}, "IsFollowed": 1}, "TabDetail": {"x": 1}})).unwrap();
         assert_eq!((home.base_info.name.as_str(), home.is_followed), ("n", 1));
+        assert_eq!(home.base_info.big_avatar, "https://img/big.jpg");
+        let login_info: LoginUserInfoResponse = from_value(
+            &json!({"info": {"nickname": "Tester", "headurl": "https://img/a.jpg", "uin": 123, "encryptUin": "eu"}}),
+        )
+        .unwrap();
+        assert_eq!(login_info.info.nick, "Tester");
+        assert_eq!(login_info.info.avatar, "https://img/a.jpg");
+        assert_eq!(login_info.info.uin, "123");
+        assert_eq!(login_info.info.encrypt_uin, "eu");
+        assert_eq!(login_info.raw_info["nickname"], "Tester");
         let gene: UserMusicGeneResponse = from_value(
             &json!({"UserInfoCard": {"NickName": "n"}, "ListeningReport": {"Report": [{}]}, "IsVisitAccount": true}),
         )

@@ -6,8 +6,9 @@ use crate::credential::Credential;
 use crate::error::Result;
 use crate::models::songlist::GetSonglistDetailResponse;
 use crate::models::user::{
-    DislikeListData, UserCreatedSonglistResponse, UserFavAlbumResponse, UserFavMvResponse, UserFavSonglistResponse,
-    UserFriendListResponse, UserHomepageResponse, UserMusicGeneResponse, UserRelationListResponse, UserVipInfoResponse,
+    DislikeListData, LoginUserInfoResponse, UserCreatedSonglistResponse, UserFavAlbumResponse, UserFavMvResponse,
+    UserFavSonglistResponse, UserFriendListResponse, UserHomepageResponse, UserMusicGeneResponse,
+    UserRelationListResponse, UserVipInfoResponse,
 };
 use crate::modules::songlist::LIKE_DIRID;
 use crate::pagination::{FnStrategy, OffsetStrategy, PageStrategy, Paged};
@@ -144,6 +145,11 @@ impl UserApi {
     /// VIP info of the current user.
     pub fn get_vip_info(&self, credential: Option<Credential>) -> CgiRequest<UserVipInfoResponse> {
         self.login_cgi("VipLogin.VipLoginInter", "vip_login_base", json!({}), credential)
+    }
+
+    /// Logged-in user's basic profile (`nick`, `avatar`, ...).
+    pub fn get_login_info(&self, credential: Option<Credential>) -> CgiRequest<LoginUserInfoResponse> {
+        self.login_cgi("music.UserInfo.userInfoServer", "GetLoginUserInfo", json!({}), credential)
     }
 
     fn relation(
@@ -454,6 +460,13 @@ mod tests {
         push_cgi(&mock, json!({}));
         client.user().get_homepage("euin", None).await.unwrap();
         assert_ne!(last_body(&mock)["comm"]["authst"], "placeholder-musickey");
+
+        push_cgi(&mock, json!({"info": {"nick": "Alice", "headurl": "https://img/a.jpg"}}));
+        let info = client.user().get_login_info(None).await.unwrap();
+        assert_eq!(info.info.nick, "Alice");
+        assert_eq!(info.info.avatar, "https://img/a.jpg");
+        assert_eq!(last_req0(&mock)["module"], "music.UserInfo.userInfoServer");
+        assert_eq!(last_req0(&mock)["method"], "GetLoginUserInfo");
     }
 
     #[tokio::test]

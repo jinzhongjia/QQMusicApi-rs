@@ -10,6 +10,59 @@ use crate::models::recommend::{
 use crate::pagination::{CursorStrategy, FnStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
 
+/// Options of [`RecommendApi::get_guess_recommend_with`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuessRecommendOptions {
+    /// Radio id (`99` = "Guess you like").
+    pub id: i64,
+    /// Number of tracks requested.
+    pub num: i64,
+    /// Optional `from` parameter.
+    pub from: Option<i64>,
+    /// Optional `scene` parameter.
+    pub scene: Option<i64>,
+    /// Whether this is the first batch of the session (`firstplay`).
+    pub firstplay: Option<bool>,
+    /// Optional radio scene / pool id passed under `ext.scene_id`.
+    pub scene_id: Option<String>,
+    /// Optional history / seed song ids.
+    pub song_ids: Option<Vec<i64>>,
+}
+
+impl Default for GuessRecommendOptions {
+    fn default() -> Self {
+        Self {
+            id: 99,
+            num: 5,
+            from: Some(0),
+            scene: Some(0),
+            firstplay: None,
+            scene_id: None,
+            song_ids: Some(Vec::new()),
+        }
+    }
+}
+
+impl GuessRecommendOptions {
+    /// First-play batch (`{"id": 99, "firstplay": 1, "num": num}`).
+    pub fn first_play(num: i64) -> Self {
+        Self { id: 99, num, from: None, scene: None, firstplay: Some(true), scene_id: None, song_ids: None }
+    }
+
+    /// Pool / scene radio batch (`{"id": 99, "num": 5, "ext": {"scene_id": scene_id}}`).
+    pub fn with_scene_id(scene_id: impl Into<String>) -> Self {
+        Self {
+            id: 99,
+            num: 5,
+            from: None,
+            scene: None,
+            firstplay: None,
+            scene_id: Some(scene_id.into()),
+            song_ids: None,
+        }
+    }
+}
+
 api_module! {
     /// Recommendation APIs.
     RecommendApi
@@ -58,12 +111,32 @@ impl RecommendApi {
 
     /// "Guess you like" radio.
     pub fn get_guess_recommend(&self, credential: Option<Credential>) -> CgiRequest<GuessRecommendResponse> {
-        self.cgi(
-            "music.radioProxy.MbTrackRadioSvr",
-            "get_radio_track",
-            json!({"id": 99, "num": 5, "from": 0, "scene": 0, "song_ids": []}),
-        )
-        .credential_opt(credential)
+        self.get_guess_recommend_with(GuessRecommendOptions::default(), credential)
+    }
+
+    /// "Guess you like" radio with custom options (supports `firstplay`, `num`, and `ext.scene_id`).
+    pub fn get_guess_recommend_with(
+        &self,
+        options: GuessRecommendOptions,
+        credential: Option<Credential>,
+    ) -> CgiRequest<GuessRecommendResponse> {
+        let mut param = json!({"id": options.id, "num": options.num});
+        if let Some(from) = options.from {
+            param["from"] = json!(from);
+        }
+        if let Some(scene) = options.scene {
+            param["scene"] = json!(scene);
+        }
+        if let Some(firstplay) = options.firstplay {
+            param["firstplay"] = json!(firstplay);
+        }
+        if let Some(scene_id) = options.scene_id {
+            param["ext"] = json!({"scene_id": scene_id});
+        }
+        if let Some(song_ids) = options.song_ids {
+            param["song_ids"] = json!(song_ids);
+        }
+        self.cgi("music.radioProxy.MbTrackRadioSvr", "get_radio_track", param).credential_opt(credential)
     }
 
     /// Radar recommendations (page pagination).
@@ -123,6 +196,19 @@ mod tests {
         push_cgi(&mock, json!({"tracks": [{"id": 1, "mid": "a"}]}));
         assert_eq!(client.recommend().get_guess_recommend(None).await.unwrap().songs.len(), 1);
         assert_eq!(last_req0(&mock)["param"]["id"], 99);
+        assert_eq!(last_req0(&mock)["param"], json!({"id": 99, "num": 5, "from": 0, "scene": 0, "song_ids": []}));
+
+        push_cgi(&mock, json!({"tracks": [{"id": 2, "mid": "b"}]}));
+        client.recommend().get_guess_recommend_with(GuessRecommendOptions::first_play(15), None).await.unwrap();
+        assert_eq!(last_req0(&mock)["param"], json!({"id": 99, "num": 15, "firstplay": 1}));
+
+        push_cgi(&mock, json!({"tracks": [{"id": 3, "mid": "c"}]}));
+        client
+            .recommend()
+            .get_guess_recommend_with(GuessRecommendOptions::with_scene_id("pool_1"), None)
+            .await
+            .unwrap();
+        assert_eq!(last_req0(&mock)["param"], json!({"id": 99, "num": 5, "ext": {"scene_id": "pool_1"}}));
 
         push_cgi(&mock, json!({"HasMore": true, "VecSongs": [{"Track": {"id": 1, "mid": "a"}}]}));
         push_cgi(&mock, json!({"HasMore": false, "VecSongs": [{"Track": {"id": 2, "mid": "b"}}]}));

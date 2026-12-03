@@ -57,6 +57,8 @@ file_types! {
     ATMOS_DB = ("D004", ".mp4", false);
     /// NAC.
     NAC = ("TL01", ".nac", false);
+    /// Hi-Res FLAC.
+    HIRES = ("RS01", ".flac", false);
     /// FLAC.
     FLAC = ("F000", ".flac", false);
     /// OGG 640k. For songs with an accompaniment track the vkey server answers this code with
@@ -604,6 +606,7 @@ mod tests {
     #[test]
     fn file_types_and_refs() {
         assert_eq!(SongFileType::MP3_128.filename("m", None), "M500mm.mp3");
+        assert_eq!(SongFileType::HIRES.filename("m", Some("media")), "RS01media.flac");
         assert_eq!(SongFileType::FLAC.filename("m", Some("media")), "F000media.flac");
         assert_eq!(SongFileType::FLAC.filename("m", Some("")), "F000mm.flac");
         assert!(SongFileType::ENC_FLAC.filename("m", None).ends_with(".mflac"));

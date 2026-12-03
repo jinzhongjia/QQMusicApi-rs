@@ -59,6 +59,24 @@ impl AlbumApi {
         self.fav_write("CancelFavAlbum", album_ids, credential)
     }
 
+    /// Favourite albums by mid (login required).
+    pub fn fav_album_by_mid(
+        &self,
+        album_mids: &[&str],
+        credential: Option<Credential>,
+    ) -> CgiRequest<AlbumFavWriteResponse> {
+        self.fav_write_by_mid("FavAlbum", album_mids, credential)
+    }
+
+    /// Remove favourite albums by mid (login required).
+    pub fn del_fav_album_by_mid(
+        &self,
+        album_mids: &[&str],
+        credential: Option<Credential>,
+    ) -> CgiRequest<AlbumFavWriteResponse> {
+        self.fav_write_by_mid("CancelFavAlbum", album_mids, credential)
+    }
+
     fn fav_write(
         &self,
         method: &str,
@@ -66,6 +84,18 @@ impl AlbumApi {
         credential: Option<Credential>,
     ) -> CgiRequest<AlbumFavWriteResponse> {
         self.cgi("music.musicasset.AlbumFavWrite", method, json!({"v_albumId": ids}))
+            .require_login(true)
+            .credential_opt(credential)
+    }
+
+    fn fav_write_by_mid(
+        &self,
+        method: &str,
+        mids: &[&str],
+        credential: Option<Credential>,
+    ) -> CgiRequest<AlbumFavWriteResponse> {
+        let uin = credential.as_ref().map_or_else(|| self.client.credential().uin(), Credential::uin);
+        self.cgi("music.musicasset.AlbumFavWrite", method, json!({"uin": uin, "v_albumMid": mids}))
             .require_login(true)
             .credential_opt(credential)
     }
@@ -113,5 +143,16 @@ mod tests {
         assert!(res.success());
         assert_eq!(last_req0(&mock)["method"], "CancelFavAlbum");
         assert_eq!(last_req0(&mock)["param"]["v_albumId"], json!([1, 2]));
+
+        push_cgi(&mock, json!({"result": 0}));
+        let res = client.album().fav_album_by_mid(&["002MAeob"], Some(Credential::new(42, "k"))).await.unwrap();
+        assert!(res.success());
+        assert_eq!(last_req0(&mock)["method"], "FavAlbum");
+        assert_eq!(last_req0(&mock)["param"], json!({"uin": "42", "v_albumMid": ["002MAeob"]}));
+
+        push_cgi(&mock, json!({"result": 0, "v_failedAlbumMid": ["bad"]}));
+        let res = client.album().del_fav_album_by_mid(&["bad"], Some(Credential::new(42, "k"))).await.unwrap();
+        assert!(!res.success());
+        assert_eq!(last_req0(&mock)["method"], "CancelFavAlbum");
     }
 }

@@ -150,6 +150,8 @@ pub struct File {
     pub size_320mp3: i64,
     /// FLAC.
     pub size_flac: i64,
+    /// Hi-Res FLAC.
+    pub size_hires: i64,
     /// DTS.
     pub size_dts: i64,
     /// Preview.
@@ -348,12 +350,13 @@ mod tests {
             "singer": [{"id": 2, "mid": "", "name": "a"}, {"id": 3, "mid": "s3", "name": "b"}],
             "album": {"albumMid": "", "logo": ""},
             "pay": {"pay_play": 1},
-            "file": {"media_mid": "mm", "size_flac": "123", "size_new": [1, 2]},
+            "file": {"media_mid": "mm", "size_flac": "123", "size_hires": 456, "size_new": [1, 2]},
             "vf": [1.5, 2],
             "unknown": {"ignored": true}
         }))
         .unwrap();
         assert_eq!(song.file.size_flac, 123);
+        assert_eq!(song.file.size_hires, 456);
         assert_eq!(song.vf, vec![1.5, 2.0]);
         assert!(song.requires_vip());
         assert_eq!(song.singer_names(), "a/b");
