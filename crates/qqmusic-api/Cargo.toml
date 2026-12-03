@@ -1,7 +1,7 @@
 [package]
 name = "qqmusic-api"
 description = "Async Rust client for the QQ Music API (port of L-1124/QQMusicApi) with customizable risk-control bypass options"
-version.workspace = true
+version = "0.0.5"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

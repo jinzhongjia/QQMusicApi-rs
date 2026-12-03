@@ -2,8 +2,10 @@
 resolver = "3"
 members = ["crates/qqmusic-api", "crates/qqmusic-api-derive", "crates/qqmusic-tui"]
 
+# SDK (`qqmusic-api` + `qqmusic-api-derive`) and TUI (`qqmusic-tui`) are versioned
+# and released independently (`sdk-v*` / `tui-v*`). Keep each crate's version in
+# its own Cargo.toml.
 [workspace.package]
-version = "0.0.5"
 edition = "2024"
 rust-version = "1.89"
 license = "GPL-3.0-only"
