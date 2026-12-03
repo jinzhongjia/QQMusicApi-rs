@@ -221,10 +221,10 @@ async fn live_auth_read_only() {
     soft.check("check_expired", client.login().check_expired(None).await, |r| assert!(!r, "credential expired"));
     soft.check("vip info", client.user().get_vip_info(None).await, |_| {});
     soft.check("login info", client.user().get_login_info(None).await, |r| {
-        assert!(!r.info.nick.is_empty(), "{r:?}");
+        assert!(!r.info.nick.is_empty() && !r.info.avatar.is_empty(), "{r:?}");
     });
     soft.check("homepage", client.user().get_homepage(euin, None).await, |r| {
-        assert!(!r.base_info.name.is_empty(), "{r:?}");
+        assert!(!r.base_info.name.is_empty() && !r.base_info.big_avatar.is_empty(), "{r:?}");
     });
     soft.check("follow singers", client.user().get_follow_singers(euin, 1, 10, None).await, |_| {});
     soft.check("fans", client.user().get_fans(euin, 1, 10, None).await, |_| {});
@@ -238,7 +238,9 @@ async fn live_auth_read_only() {
     soft.check("fav albums", client.user().get_fav_album(euin, 1, 10, None).await, |_| {});
     soft.check("fav mvs", client.user().get_fav_mv(euin, 1, 10, None).await, |_| {});
     soft.check("music gene", client.user().get_music_gene(euin, None).await, |_| {});
-    soft.check("listen rank", client.user().get_listen_rank(ListenRankPeriod::Week, None, None).await, |_| {});
+    soft.check("listen rank", client.user().get_listen_rank(ListenRankPeriod::Year, None, None).await, |r| {
+        println!("  -> listen rank items={}", r.rank.len());
+    });
     soft.check("weiyun audio", client.user().get_weiyun_audio(1, 10, None).await, |_| {});
     soft.check("dislike songs", client.user().get_dislike_list(DislikeListKind::Songs, 1, 0, None).await, |r| {
         assert_eq!(r.retcode, 0, "{r:?}");
@@ -261,8 +263,11 @@ async fn live_auth_read_only() {
     soft.check("album is_fav", client.album().is_fav(&[ALBUM_MID], None).await, |r| {
         println!("  -> album is_fav={:?}", r.is_fav(ALBUM_MID));
     });
-    soft.check("singer is_followed (ag-1)", client.singer().is_followed(&[SINGER_MID], None).await, |r| {
+    soft.check("singer is_followed", client.singer().is_followed(&[SINGER_MID], None).await, |r| {
         println!("  -> singer is_followed={:?}", r.is_followed(SINGER_MID));
+    });
+    soft.check("singer is_followed (ag-1)", client.singer().is_followed(&[SINGER_MID], None).ag1(true).await, |r| {
+        println!("  -> singer is_followed (ag-1)={:?}", r.is_followed(SINGER_MID));
     });
     let sound_power = client.sound_power().get_detail(None).await;
     let hugevip = sound_power.as_ref().is_ok_and(|r| r.is_hugevip != 0);
@@ -388,6 +393,7 @@ async fn live_auth_fav_roundtrip() {
 }
 
 /// Follow and unfollow a singer over Web `ag-1` encryption. Skipped if already followed.
+/// Follow and unfollow a singer. Skipped if already followed.
 #[tokio::test]
 #[ignore = "requires network and QQMUSIC_CREDENTIAL"]
 async fn live_auth_singer_follow_roundtrip() {
@@ -403,7 +409,7 @@ async fn live_auth_singer_follow_roundtrip() {
     let unfollowed = undo("unfollow_singer", || client.singer().unfollow(SINGER_MID, None).into_future()).await;
     assert_eq!(unfollowed.code, 0, "{unfollowed:?}");
     assert!(after.is_followed(SINGER_MID), "singer should be followed: {after:?}");
-    println!("follow/unfollow singer (ag-1): ok");
+    println!("follow/unfollow singer: ok");
 }
 
 /// Post a comment on a song and delete it again.
