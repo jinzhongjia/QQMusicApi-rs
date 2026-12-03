@@ -9,7 +9,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use tokio::sync::Semaphore;
 
-use crate::algorithms::zzc_sign;
+use crate::algorithms::{ag1_encrypt, ag1_xor_response, zzc_sign};
 use crate::bypass::BypassConfig;
 use crate::credential::Credential;
 use crate::device::{Device, DeviceStore, Qimei, SessionRecord};
@@ -28,6 +28,8 @@ use crate::versioning::{CommContext, Platform, VersionPolicy};
 pub const MUSICU_URL: &str = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 /// Default signed `musics.fcg` endpoint.
 pub const MUSICS_URL: &str = "https://u.y.qq.com/cgi-bin/musics.fcg";
+/// Default Web `ag-1` encrypted `musics.fcg` endpoint.
+pub const MUSICS_AG1_URL: &str = "https://u6.y.qq.com/cgi-bin/musics.fcg";
 /// Default maximum number of in-flight HTTP requests.
 pub const DEFAULT_MAX_CONCURRENCY: usize = 20;
 /// Default number of module calls merged into one CGI request.
@@ -43,11 +45,13 @@ pub struct Endpoints {
     pub musicu: String,
     /// Signed endpoint.
     pub musics: String,
+    /// Web `ag-1` encrypted endpoint.
+    pub musics_ag1: String,
 }
 
 impl Default for Endpoints {
     fn default() -> Self {
-        Self { musicu: MUSICU_URL.to_string(), musics: MUSICS_URL.to_string() }
+        Self { musicu: MUSICU_URL.to_string(), musics: MUSICS_URL.to_string(), musics_ag1: MUSICS_AG1_URL.to_string() }
     }
 }
 
@@ -422,6 +426,7 @@ struct GroupKey {
     comm: Option<String>,
     override_comm: bool,
     sign: bool,
+    ag1: bool,
     bypass: bool,
 }
 
@@ -442,6 +447,45 @@ fn credential_cookies(credential: &Credential) -> IndexMap<String, String> {
 
 fn join_cookies(cookies: &IndexMap<String, String>) -> String {
     cookies.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ")
+}
+
+/// Convert string `comm` values into the JSON types expected by Web `ag-1`
+/// (`ct`, `cv`, `notice`, `needNewCode`, `g_tk`, `g_tk_new_20200303` as
+/// integers; short `uin` as integer, long `uin` as string).
+fn build_ag1_comm_object(
+    comm: IndexMap<String, String>,
+    explicit_comm: &IndexMap<String, Option<String>>,
+) -> Map<String, Value> {
+    let mut out = Map::with_capacity(comm.len());
+    for (k, v) in comm {
+        if k == "chid" && !explicit_comm.contains_key("chid") {
+            continue;
+        }
+        let key = if k == "need_new_code" && !explicit_comm.contains_key("need_new_code") {
+            "needNewCode".to_string()
+        } else {
+            k
+        };
+        let value = match key.as_str() {
+            "ct" | "cv" | "notice" | "needNewCode" | "g_tk" | "g_tk_new_20200303" => {
+                v.parse::<i64>().map_or_else(|_| Value::String(v), Value::from)
+            }
+            "uin" if v.len() < 14 => v.parse::<i64>().map_or_else(|_| Value::String(v), Value::from),
+            _ => Value::String(v),
+        };
+        out.insert(key, value);
+    }
+    out
+}
+
+fn decode_ag1_response(mut response: Response) -> Response {
+    if response.status == 200 && !response.body.is_empty() {
+        let decoded = ag1_xor_response(&response.body);
+        if decoded.first() == Some(&b'{') || response.body.first() != Some(&b'{') {
+            response.body = decoded;
+        }
+    }
+    response
 }
 
 fn canonical_comm(comm: &IndexMap<String, Option<String>>) -> Option<String> {
@@ -642,11 +686,12 @@ impl Client {
                 continue;
             }
             let key = GroupKey {
-                platform: spec.platform.unwrap_or(default_platform),
+                platform: spec.platform.unwrap_or(if spec.ag1 { Platform::Web } else { default_platform }),
                 credential,
                 comm: canonical_comm(&spec.comm),
                 override_comm: spec.override_comm,
                 sign: spec.sign,
+                ag1: spec.ag1,
                 bypass: spec.bypass,
             };
             groups.entry(key).or_default().push((index, spec));
@@ -687,6 +732,7 @@ impl Client {
     async fn run_batch(&self, key: &GroupKey, items: &[(usize, CgiSpec)]) -> Result<Vec<Result<Value>>> {
         let request = self.prepare_cgi(key, items).await?;
         let response = self.inner.send(request).await?;
+        let response = if key.ag1 { decode_ag1_response(response) } else { response };
         let raw_items = unwrap_cgi_envelope(&response, items.len())?;
         Ok(items
             .iter()
@@ -744,7 +790,12 @@ impl Client {
         };
 
         let mut payload = Map::new();
-        payload.insert("comm".into(), Value::Object(comm.into_iter().map(|(k, v)| (k, Value::String(v))).collect()));
+        let comm_obj = if key.ag1 {
+            build_ag1_comm_object(comm, &base.comm)
+        } else {
+            comm.into_iter().map(|(k, v)| (k, Value::String(v))).collect()
+        };
+        payload.insert("comm".into(), Value::Object(comm_obj));
         for (idx, (_, spec)) in items.iter().enumerate() {
             let mut param = if spec.preserve_bool { spec.param.clone() } else { bool_to_int(&spec.param) };
             if use_bypass && let Some(guid) = param.get_mut("guid") {
@@ -758,7 +809,18 @@ impl Client {
         }
         let body = serde_json::to_vec(&Value::Object(payload)).map_err(|e| Error::api_data(e.to_string()))?;
 
-        let mut request = if key.sign {
+        let mut request = if key.ag1 {
+            let mut request = Request::new(Method::Post, self.inner.endpoints.musics_ag1.clone());
+            request.query = vec![
+                ("_".into(), now_millis().to_string()),
+                ("encoding".into(), "ag-1".into()),
+                ("sign".into(), zzc_sign(&body)),
+            ];
+            request.set_header("Accept", "application/octet-stream");
+            request.set_header("Origin", "https://y.qq.com");
+            request.set_header("Referer", "https://y.qq.com/");
+            request
+        } else if key.sign {
             let mut request = Request::new(Method::Post, self.inner.endpoints.musics.clone());
             request.query = vec![("_".into(), now_millis().to_string()), ("sign".into(), zzc_sign(&body))];
             request
@@ -774,13 +836,20 @@ impl Client {
         // Desktop and web clients authenticate through cookies; their `comm`
         // only carries `uin` / `g_tk`, without which every login-only
         // module answers 1000.
-        if !use_bypass && matches!(key.platform, Platform::Desktop | Platform::Web) {
-            let cookies = credential_cookies(&key.credential);
+        if !use_bypass && (key.ag1 || matches!(key.platform, Platform::Desktop | Platform::Web)) {
+            let mut cookies = credential_cookies(&key.credential);
+            if key.ag1 && key.credential.login_type != 0 {
+                cookies.insert("tmeLoginType".into(), key.credential.login_type.to_string());
+            }
             if !cookies.is_empty() {
                 request.set_header("Cookie", join_cookies(&cookies));
             }
         }
-        request.body = Body::Json(body);
+        request.body = if key.ag1 {
+            Body::Raw { content_type: "text/plain".into(), data: ag1_encrypt(&body) }
+        } else {
+            Body::Json(body)
+        };
         Ok(request)
     }
 
@@ -905,6 +974,45 @@ mod tests {
         let Body::Json(bytes) = &request.body else { panic!("json body") };
         assert_eq!(request.query_param("sign").unwrap(), zzc_sign(bytes));
         assert!(request.query_param("_").is_some());
+    }
+
+    #[tokio::test]
+    async fn ag1_requests_encrypt_body_and_xor_decode_response() {
+        let mock = MockTransport::with_handler(|req| {
+            let Body::Raw { content_type, data } = &req.body else { panic!("raw text/plain body expected") };
+            assert_eq!(content_type, "text/plain");
+            let plain = crate::algorithms::ag1_decrypt_request(data).expect("valid ag-1 ciphertext");
+            assert_eq!(req.query_param("sign").unwrap(), zzc_sign(&plain));
+            let body: Value = serde_json::from_slice(&plain).unwrap();
+            let reply = json!({"code": 0, "req_0": {"code": 0, "data": {"echo": body["req_0"], "comm": body["comm"]}}});
+            let encoded = ag1_xor_response(&serde_json::to_vec(&reply).unwrap());
+            Ok(Response::new(200, encoded))
+        });
+        let client = client(&mock);
+        client.set_credential(Credential::new(10_001, "Q_H_L_key"));
+        let data: Value = client
+            .cgi("Concern.ConcernSystemServer", "cgi_qry_concern_status", json!({"opertype": 5}))
+            .ag1(true)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(data["echo"]["module"], "Concern.ConcernSystemServer");
+        assert_eq!(data["comm"]["ct"], 24);
+        assert_eq!(data["comm"]["cv"], 4_747_474);
+        assert_eq!(data["comm"]["needNewCode"], 1);
+        assert_eq!(data["comm"]["uin"], 10_001);
+        assert!(data["comm"].get("chid").is_none());
+
+        let req = mock.last_request().unwrap();
+        assert_eq!(req.url, MUSICS_AG1_URL);
+        assert_eq!(req.query_param("encoding"), Some("ag-1"));
+        assert_eq!(req.header("accept"), Some("application/octet-stream"));
+        assert_eq!(req.header("origin"), Some("https://y.qq.com"));
+        assert_eq!(req.header("referer"), Some("https://y.qq.com/"));
+        let cookies = req.cookies();
+        assert_eq!(cookies.get("uin").map(String::as_str), Some("10001"));
+        assert_eq!(cookies.get("qm_keyst").map(String::as_str), Some("Q_H_L_key"));
+        assert_eq!(cookies.get("tmeLoginType").map(String::as_str), Some("2"));
     }
 
     #[tokio::test]
@@ -1058,6 +1166,7 @@ mod tests {
             .endpoints(Endpoints {
                 musicu: "https://proxy.example/musicu".into(),
                 musics: "https://proxy.example/musics".into(),
+                ..Endpoints::default()
             })
             .qimei(QimeiMode::Disabled)
             .android_session(false)

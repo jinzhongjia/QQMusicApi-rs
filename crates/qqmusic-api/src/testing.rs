@@ -2,6 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::algorithms::{ag1_decrypt_request, ag1_xor_response};
 use crate::client::{Client, QimeiMode};
 use crate::credential::Credential;
 use crate::device::{Device, DeviceProfile, Qimei};
@@ -51,6 +52,13 @@ pub(crate) fn push_cgi(mock: &MockTransport, data: Value) {
     mock.push_response(Response::json(&json!({"code": 0, "req_0": {"code": 0, "data": data}})));
 }
 
+/// Queue a single successful Web `ag-1` XOR-masked CGI response.
+#[allow(dead_code)]
+pub(crate) fn push_ag1_cgi(mock: &MockTransport, data: Value) {
+    let bytes = serde_json::to_vec(&json!({"code": 0, "req_0": {"code": 0, "data": data}})).unwrap_or_default();
+    mock.push_response(Response::new(200, ag1_xor_response(&bytes)));
+}
+
 /// Queue a single CGI sub-response with an error code.
 pub(crate) fn push_cgi_code(mock: &MockTransport, code: i64, data: Value) {
     mock.push_response(Response::json(&json!({"code": 0, "req_0": {"code": code, "data": data}})));
@@ -63,7 +71,17 @@ pub(crate) fn last_req0(mock: &MockTransport) -> Value {
 
 /// JSON body of the last request.
 pub(crate) fn last_body(mock: &MockTransport) -> Value {
-    mock.last_request().and_then(|r| r.json_body()).expect("last request with JSON body")
+    let req = mock.last_request().expect("last request");
+    if let Some(json) = req.json_body() {
+        return json;
+    }
+    if let crate::transport::Body::Raw { data, .. } = &req.body
+        && let Some(plain) = ag1_decrypt_request(data)
+        && let Ok(json) = serde_json::from_slice(&plain)
+    {
+        return json;
+    }
+    panic!("last request has neither JSON nor ag-1 encrypted JSON body");
 }
 
 /// Transport that yields for a while before delegating, so concurrent callers

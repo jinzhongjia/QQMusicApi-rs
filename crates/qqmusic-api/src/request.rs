@@ -61,6 +61,9 @@ pub struct CgiSpec {
     pub require_login: bool,
     /// Send through `musics.fcg` with a `zzc` signature.
     pub sign: bool,
+    /// Send through Web `musics.fcg?encoding=ag-1` (AES-128-GCM request body,
+    /// 21-byte XOR response body, `zzc` signature over plaintext JSON).
+    pub ag1: bool,
     /// Codes that must not be treated as errors.
     pub allow_error_codes: Option<AllowErrorCodes>,
     /// With allowed codes: parse `data` (true) or return the raw item (false).
@@ -88,6 +91,7 @@ impl CgiSpec {
             platform: None,
             require_login: false,
             sign: false,
+            ag1: false,
             allow_error_codes: None,
             parse_on_allow: false,
             bypass: false,
@@ -155,6 +159,12 @@ macro_rules! cgi_builder_methods {
         /// Toggle the `zzc` signature.
         pub fn sign(mut self, sign: bool) -> Self {
             self.spec.sign = sign;
+            self
+        }
+
+        /// Toggle Web `ag-1` encrypted CGI transport (`u6.y.qq.com/cgi-bin/musics.fcg?encoding=ag-1`).
+        pub fn ag1(mut self, ag1: bool) -> Self {
+            self.spec.ag1 = ag1;
             self
         }
 

@@ -1,10 +1,12 @@
 //! Cryptographic helpers: request signing and QRC lyric decryption.
 
+pub mod ag1;
 pub mod qrc;
 pub mod rsa;
 pub mod sign;
 pub mod tripledes;
 
+pub use ag1::{ag1_decrypt_request, ag1_encrypt, ag1_xor_response};
 pub use qrc::{QrcError, qrc_decrypt, qrc_decrypt_bytes, qrc_encrypt};
 pub use sign::zzc_sign;
 
