@@ -6,40 +6,13 @@ use crate::credential::Credential;
 use crate::error::Result;
 use crate::models::songlist::GetSonglistDetailResponse;
 use crate::models::user::{
-    DislikeListData, GetListenRankResponse, GetUserPlaylistResponse, GetWeiyunAudioResponse, LoginUserInfoResponse,
-    UserCreatedSonglistResponse, UserFavAlbumResponse, UserFavMvResponse, UserFavSonglistResponse,
-    UserFriendListResponse, UserHomepageResponse, UserMusicGeneResponse, UserRelationListResponse, UserVipInfoResponse,
+    DislikeListData, GetListenRankResponse, GetWeiyunAudioResponse, LoginUserInfoResponse, UserCreatedSonglistResponse,
+    UserFavAlbumResponse, UserFavMvResponse, UserFavSonglistResponse, UserFriendListResponse, UserHomepageResponse,
+    UserMusicGeneResponse, UserRelationListResponse, UserVipInfoResponse,
 };
 use crate::modules::songlist::LIKE_DIRID;
 use crate::pagination::{FnStrategy, OffsetStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
-use crate::versioning::Platform;
-
-/// Order / category selector of [`UserApi::get_user_playlist`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum UserPlaylistOrder {
-    /// Created playlists (`order = 1`).
-    #[default]
-    Created,
-    /// Collected / subscribed playlists (`order = 2`).
-    Collected,
-    /// Liked / system playlists (`order = 3`).
-    Liked,
-    /// Arbitrary order code.
-    Custom(i64),
-}
-
-impl UserPlaylistOrder {
-    /// Raw integer `order` parameter sent to `GetUserPlaylist`.
-    pub fn code(self) -> i64 {
-        match self {
-            Self::Created => 1,
-            Self::Collected => 2,
-            Self::Liked => 3,
-            Self::Custom(code) => code,
-        }
-    }
-}
 
 /// Time window of [`UserApi::get_listen_rank`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -286,31 +259,6 @@ impl UserApi {
     ) -> CgiRequest<UserCreatedSonglistResponse> {
         self.cgi("music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", json!({"uin": uin.to_string()}))
             .credential_opt(credential)
-    }
-
-    /// Fallback web user playlist list (`music.musichallSong.PlayListDataServer :: GetUserPlaylist`).
-    ///
-    /// Paginates via offset (`sin`, `size`).
-    pub fn get_user_playlist(
-        &self,
-        uin: i64,
-        order: UserPlaylistOrder,
-        sin: i64,
-        size: i64,
-        credential: Option<Credential>,
-    ) -> Paged<GetUserPlaylistResponse> {
-        Paged::new(
-            self.cgi(
-                "music.musichallSong.PlayListDataServer",
-                "GetUserPlaylist",
-                json!({"uin": uin, "sin": sin, "size": size, "order": order.code()}),
-            )
-            .platform(Platform::Web)
-            .credential_opt(credential),
-            OffsetStrategy::with_size_key("sin", "size")
-                .total(|r: &GetUserPlaylistResponse| (r.total > 0).then_some(r.total))
-                .count(|r: &GetUserPlaylistResponse| Some(r.playlists.len() as i64)),
-        )
     }
 
     /// Liked songs of `euin` (offset pagination).
@@ -632,21 +580,6 @@ mod tests {
         push_cgi(&mock, json!({"total": 1, "v_playlist": [{"tid": 1}]}));
         client.user().get_created_songlist(42, None).await.unwrap();
         assert_eq!(last_req0(&mock)["param"], json!({"uin": "42"}));
-
-        push_cgi(&mock, json!({"v_playlist": [{"tid": 10}, {"tid": 11}]}));
-        push_cgi(&mock, json!({"v_playlist": [{"tid": 12}]}));
-        let web_lists = client
-            .user()
-            .get_user_playlist(42, UserPlaylistOrder::Collected, 0, 2, None)
-            .collect_items(None)
-            .await
-            .unwrap();
-        assert_eq!(web_lists.len(), 3);
-        let body = last_body(&mock);
-        assert_eq!(body["comm"]["platform"], "yqq.json");
-        assert_eq!(body["req_0"]["module"], "music.musichallSong.PlayListDataServer");
-        assert_eq!(body["req_0"]["method"], "GetUserPlaylist");
-        assert_eq!(body["req_0"]["param"], json!({"uin": 42, "sin": 2, "size": 2, "order": 2}));
 
         push_cgi(&mock, json!({"hasmore": 0, "total_song_num": 1, "songlist": [{"id": 1, "mid": "a"}]}));
         let songs = client.user().get_fav_song("e", 1, 10, None).collect_items(None).await.unwrap();

@@ -182,22 +182,6 @@ impl PageItems for RecommendSonglistResponse {
     }
 }
 
-/// `get_recommend_playlist` response (`music.srfDissInfo.RecommendPlaylist :: GetRecommendPlaylist`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
-#[json(default)]
-pub struct GetRecommendPlaylistResponse {
-    /// Recommended playlists.
-    #[json(alias = "v_playlist")]
-    pub songlists: Vec<RecommendSonglistItem>,
-}
-
-impl PageItems for GetRecommendPlaylistResponse {
-    type Item = RecommendSonglistItem;
-    fn into_items(self) -> Vec<RecommendSonglistItem> {
-        self.songlists
-    }
-}
-
 /// New song tag.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
 #[json(default)]
@@ -265,12 +249,5 @@ mod tests {
             from_value(&json!({"songlist": [{"id": 1, "mid": "a"}], "type": 5, "songTagInfoList": [{"tag": "x"}]}))
                 .unwrap();
         assert_eq!((new.r#type, new.song_tags[0].tag.as_str()), (5, "x"));
-
-        let fallback: GetRecommendPlaylistResponse = from_value(&json!({
-            "v_playlist": [{"tid": 11, "title": "精选", "cover": "https://img/11.jpg", "song_cnt": 20}]
-        }))
-        .unwrap();
-        let items = fallback.into_items();
-        assert_eq!((items[0].id, items[0].picurl.as_str(), items[0].songnum), (11, "https://img/11.jpg", 20));
     }
 }

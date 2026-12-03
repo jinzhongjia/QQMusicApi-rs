@@ -737,52 +737,6 @@ impl PageItems for GetWeiyunAudioResponse {
     }
 }
 
-fn normalize_user_playlist(value: &mut Value) {
-    let Some(map) = value.as_object_mut() else {
-        return;
-    };
-    if map.get("v_playlist").and_then(Value::as_array).is_some() {
-        return;
-    }
-    let found = map
-        .get("playlist")
-        .or_else(|| map.get("list"))
-        .or_else(|| {
-            map.get("data")
-                .and_then(Value::as_object)
-                .and_then(|d| d.get("v_playlist").or_else(|| d.get("playlist")).or_else(|| d.get("list")))
-        })
-        .or_else(|| {
-            map.get("body")
-                .and_then(Value::as_object)
-                .and_then(|b| b.get("v_playlist").or_else(|| b.get("playlist")).or_else(|| b.get("list")))
-        })
-        .filter(|v| v.is_array())
-        .cloned();
-    if let Some(arr) = found {
-        map.insert("v_playlist".into(), arr);
-    }
-}
-
-/// `UserApi::get_user_playlist` response (`music.musichallSong.PlayListDataServer :: GetUserPlaylist`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
-#[json(default, preprocess = "normalize_user_playlist")]
-pub struct GetUserPlaylistResponse {
-    /// Total playlists, when provided by the server.
-    #[json(alias("total", "total_cnt"))]
-    pub total: i64,
-    /// Playlists in this page.
-    #[json(alias = "v_playlist")]
-    pub playlists: Vec<UserPlaylistSummary>,
-}
-
-impl PageItems for GetUserPlaylistResponse {
-    type Item = UserPlaylistSummary;
-    fn into_items(self) -> Vec<UserPlaylistSummary> {
-        self.playlists
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -806,17 +760,6 @@ mod tests {
             from_value(&json!({"v_list": [{"albumMid": "a", "v_singer": [{"mid": "s"}]}]})).unwrap();
         assert_eq!(albums.albums[0].album.mid, "a");
         assert_eq!(albums.into_items()[0].singers[0].mid, "s");
-
-        let web_pl: GetUserPlaylistResponse = from_value(&json!({
-            "data": {"list": [{"tid": 12, "dir_name": "收藏歌单", "pic_url": "https://img/12.jpg", "song_num": 5}]}
-        }))
-        .unwrap();
-        let items = web_pl.into_items();
-        assert_eq!(items.len(), 1);
-        assert_eq!(
-            (items[0].songlist.id, items[0].songlist.title.as_str(), items[0].songlist.songnum),
-            (12, "收藏歌单", 5)
-        );
     }
 
     #[test]

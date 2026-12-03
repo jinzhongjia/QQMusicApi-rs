@@ -23,6 +23,9 @@ pub struct RadioItem {
     /// Listen count.
     #[json(alias("listenNum", "listen_num"))]
     pub listen_num: i64,
+    /// Human-readable listen description (e.g. `"1.2万人在收听"`).
+    #[json(alias("listenDesc", "listen_desc"))]
+    pub listen_desc: String,
     /// Description.
     pub desc: String,
     /// Radio type.
@@ -36,7 +39,10 @@ pub struct RadioGroup {
     /// Group id.
     pub id: i64,
     /// Group name.
+    #[json(alias("title", "name"))]
     pub name: String,
+    /// Group type.
+    pub group_type: i64,
     /// Channels in this group.
     #[json(alias = "list")]
     pub items: Vec<RadioItem>,
@@ -83,10 +89,11 @@ mod tests {
         let list: GetRadioListResponse = from_value(&json!({
             "radio_list": [
                 {
-                    "id": 1,
-                    "name": "热门",
+                    "id": 48,
+                    "title": "热门",
+                    "group_type": 10023,
                     "list": [
-                        {"id": 99, "title": "猜你喜欢", "pic_url": "https://img/99.jpg", "listenNum": 100},
+                        {"id": 99, "title": "猜你喜欢", "pic_url": "https://img/99.jpg", "listenNum": 100, "listenDesc": "100人在收听"},
                         {"id": 0, "title": "skip"}
                     ]
                 },
@@ -102,9 +109,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(list.groups.len(), 2);
+        assert_eq!((list.groups[0].name.as_str(), list.groups[0].group_type), ("热门", 10023));
         let ids: Vec<i64> = list.items().into_iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![99, 101]);
         assert_eq!(list.groups[0].items[0].listen_num, 100);
+        assert_eq!(list.groups[0].items[0].listen_desc, "100人在收听");
 
         let songs: GetRadioSongsResponse =
             from_value(&json!({"track_list": [{"id": 1, "mid": "m1", "name": "Song"}]})).unwrap();

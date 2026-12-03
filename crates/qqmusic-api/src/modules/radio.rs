@@ -12,13 +12,16 @@ api_module! {
 }
 
 impl RadioApi {
-    /// Radio channel groups (`pf.radiosvr :: GetRadiolist`, login required).
+    /// Radio channel groups (`pf.radiosvr :: GetRadiolist`).
+    ///
+    /// Works both anonymously (`uin = "0"`) and when logged in.
     pub fn get_list(&self, credential: Option<Credential>) -> CgiRequest<GetRadioListResponse> {
-        let uin = credential.as_ref().map_or_else(|| self.client.credential().uin(), Credential::uin);
-        self.cgi("pf.radiosvr", "GetRadiolist", json!({"uin": uin})).require_login(true).credential_opt(credential)
+        let resolved = credential.as_ref().map_or_else(|| self.client.credential().uin(), Credential::uin);
+        let uin = if resolved.is_empty() { "0".to_string() } else { resolved };
+        self.cgi("pf.radiosvr", "GetRadiolist", json!({"uin": uin})).credential_opt(credential)
     }
 
-    /// Fetch songs from a radio channel (`pf.radiosvr :: GetRadiosonglist`, login required).
+    /// Fetch songs from a radio channel (`pf.radiosvr :: GetRadiosonglist`).
     ///
     /// For radio `99` ("Guess you like"), prefer [`crate::modules::recommend::RecommendApi::get_guess_recommend_with`].
     pub fn get_songs(
@@ -29,7 +32,6 @@ impl RadioApi {
         credential: Option<Credential>,
     ) -> CgiRequest<GetRadioSongsResponse> {
         self.cgi("pf.radiosvr", "GetRadiosonglist", json!({"id": radio_id, "firstplay": firstplay, "num": num}))
-            .require_login(true)
             .credential_opt(credential)
     }
 }
@@ -37,14 +39,18 @@ impl RadioApi {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::Error;
     use crate::testing::*;
 
     #[tokio::test]
     async fn radio_list_and_songs() {
-        let (anon, _) = mock_client();
-        assert!(matches!(anon.radio().get_list(None).await, Err(Error::CredentialInvalid(_))));
-        assert!(matches!(anon.radio().get_songs(101, false, 9, None).await, Err(Error::CredentialInvalid(_))));
+        let (anon, anon_mock) = mock_client();
+        push_cgi(
+            &anon_mock,
+            json!({"radio_list": [{"id": 48, "title": "热门", "list": [{"id": 101, "title": "工作"}]}]}),
+        );
+        let anon_list = anon.radio().get_list(None).await.unwrap();
+        assert_eq!(anon_list.groups[0].name, "热门");
+        assert_eq!(last_req0(&anon_mock)["param"], json!({"uin": "0"}));
 
         let (client, mock) = logged_in_client();
         push_cgi(

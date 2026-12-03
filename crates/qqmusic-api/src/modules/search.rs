@@ -237,8 +237,10 @@ impl SearchApi {
 
     /// Lite Android typed search (`music.search.SearchCgiService :: DoSearchForQQMusicLite`).
     ///
-    /// Supports pagination via `page_num`. When anonymous, attaches the lite
-    /// client `comm` profile (`tmeAppID = "qqmusiclight"`).
+    /// Supports pagination via `page_num`. When anonymous, uses the minimal
+    /// `qqmusiclight` `comm` profile and maps [`SearchType::Song`] to search
+    /// type `7` (which still returns songs under `body.item_song` while
+    /// avoiding anonymous `2001` risk control).
     pub fn search_lite(
         &self,
         keyword: &str,
@@ -248,6 +250,11 @@ impl SearchApi {
         credential: Option<Credential>,
     ) -> Paged<SearchByTypeResponse> {
         let is_logged_in = credential.as_ref().is_some_and(Credential::is_valid) || self.client.credential().is_valid();
+        let effective_type = if !is_logged_in && search_type == SearchType::Song {
+            SearchType::Lyric.code()
+        } else {
+            search_type.code()
+        };
         let mut request = self
             .cgi(
                 "music.search.SearchCgiService",
@@ -256,7 +263,7 @@ impl SearchApi {
                     "search_id": get_search_id(),
                     "remoteplace": "search.android.keyboard",
                     "query": keyword,
-                    "search_type": search_type.code(),
+                    "search_type": effective_type,
                     "num_per_page": num,
                     "page_num": page,
                     "highlight": 0,
@@ -268,11 +275,15 @@ impl SearchApi {
             .platform(Platform::Android)
             .credential_opt(credential);
         if !is_logged_in {
-            request = request
-                .comm("cv", "1003006")
-                .comm("v", "1003006")
-                .comm("tmeAppID", "qqmusiclight")
-                .comm("nettype", "NETWORK_WIFI");
+            request = request.override_comm([
+                ("ct", "11"),
+                ("cv", "1003006"),
+                ("v", "1003006"),
+                ("tmeAppID", "qqmusiclight"),
+                ("nettype", "NETWORK_WIFI"),
+                ("udid", "0"),
+                ("uid", "0"),
+            ]);
         }
         Paged::new(
             request,
@@ -409,8 +420,9 @@ mod tests {
         assert_eq!(lite.song[0].song.mid, "m9");
         let body = last_body(&mock);
         assert_eq!(body["comm"]["tmeAppID"], "qqmusiclight");
+        assert!(body["comm"].get("QIMEI36").is_none());
         assert_eq!(body["req_0"]["method"], "DoSearchForQQMusicLite");
         assert_eq!(body["req_0"]["param"]["remoteplace"], "search.android.keyboard");
-        assert_eq!(body["req_0"]["param"]["search_type"], 0);
+        assert_eq!(body["req_0"]["param"]["search_type"], 7);
     }
 }
