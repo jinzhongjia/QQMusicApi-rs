@@ -325,8 +325,12 @@ impl SingerApi {
         )
     }
 
-    /// Query follow status for one or more singers via Web `ag-1`
+    /// Query follow status for one or more singers
     /// (`Concern.ConcernSystemServer :: cgi_qry_concern_status`, login required).
+    ///
+    /// Uses the default client CGI transport (compatible with QQ, WeChat, and
+    /// QQ Music App credentials); chain `.ag1(true)` if Web `ag-1` transport is
+    /// explicitly desired.
     pub fn is_followed(&self, mids: &[&str], credential: Option<Credential>) -> CgiRequest<SingerFollowStatusResponse> {
         let users: Vec<Value> = mids.iter().map(|mid| json!({"userid": mid, "usertype": 1})).collect();
         self.cgi(
@@ -338,17 +342,16 @@ impl SingerApi {
                 "encrypt_singerid": 1,
             }),
         )
-        .ag1(true)
         .require_login(true)
         .credential_opt(credential)
     }
 
-    /// Follow a singer via Web `ag-1` (`Concern.ConcernSystemServer :: cgi_concern_user_v2`, login required).
+    /// Follow a singer (`Concern.ConcernSystemServer :: cgi_concern_user_v2`, login required).
     pub fn follow(&self, mid: &str, credential: Option<Credential>) -> CgiRequest<SingerFollowWriteResponse> {
         self.concern_write(mid, true, credential)
     }
 
-    /// Unfollow a singer via Web `ag-1` (`Concern.ConcernSystemServer :: cgi_concern_user_v2`, login required).
+    /// Unfollow a singer (`Concern.ConcernSystemServer :: cgi_concern_user_v2`, login required).
     pub fn unfollow(&self, mid: &str, credential: Option<Credential>) -> CgiRequest<SingerFollowWriteResponse> {
         self.concern_write(mid, false, credential)
     }
@@ -369,7 +372,6 @@ impl SingerApi {
                 "encrypt_singerid": 1,
             }),
         )
-        .ag1(true)
         .require_login(true)
         .credential_opt(credential)
     }
@@ -490,13 +492,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn follow_status_and_mutation_use_ag1() {
+    async fn follow_status_and_mutation() {
         let (client, mock) = logged_in_client();
-        push_ag1_cgi(&mock, json!({"map_singer_status": {"0025NhlN2yWrP4": true}}));
+        push_cgi(&mock, json!({"map_singer_status": {"0025NhlN2yWrP4": true}}));
         let status = client.singer().is_followed(&["0025NhlN2yWrP4"], None).await.unwrap();
         assert!(status.is_followed("0025NhlN2yWrP4"));
-        let req_raw = mock.last_request().unwrap();
-        assert_eq!(req_raw.query_param("encoding"), Some("ag-1"));
         let req = last_req0(&mock);
         assert_eq!(req["module"], "Concern.ConcernSystemServer");
         assert_eq!(req["method"], "cgi_qry_concern_status");
@@ -505,14 +505,20 @@ mod tests {
             json!({"vec_userinfo": [{"userid": "0025NhlN2yWrP4", "usertype": 1}], "opertype": 5, "encrypt_singerid": 1})
         );
 
-        push_ag1_cgi(&mock, json!({"code": 0}));
+        push_cgi(&mock, json!({"code": 0}));
         let followed = client.singer().follow("0025NhlN2yWrP4", None).await.unwrap();
         assert_eq!(followed.code, 0);
         assert_eq!(last_req0(&mock)["method"], "cgi_concern_user_v2");
         assert_eq!(last_req0(&mock)["param"]["opertype"], 0);
 
-        push_ag1_cgi(&mock, json!({"code": 0}));
+        push_cgi(&mock, json!({"code": 0}));
         client.singer().unfollow("0025NhlN2yWrP4", None).await.unwrap();
         assert_eq!(last_req0(&mock)["param"]["opertype"], 1);
+
+        // Callers can still opt into Web `ag-1` transport on demand.
+        push_ag1_cgi(&mock, json!({"map_singer_status": {"0025NhlN2yWrP4": false}}));
+        let status = client.singer().is_followed(&["0025NhlN2yWrP4"], None).ag1(true).await.unwrap();
+        assert!(!status.is_followed("0025NhlN2yWrP4"));
+        assert_eq!(mock.last_request().unwrap().query_param("encoding"), Some("ag-1"));
     }
 }

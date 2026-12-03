@@ -666,6 +666,10 @@ pub struct ListenRankItem {
 pub struct GetListenRankResponse {
     /// Ranked songs.
     pub rank: Vec<ListenRankItem>,
+    /// Start offset returned by the server.
+    pub from: i64,
+    /// Continuation token returned by the server.
+    pub token: String,
 }
 
 fn normalize_weiyun_song_info(value: &mut Value) {
@@ -728,6 +732,8 @@ pub struct GetWeiyunAudioResponse {
     pub items: Vec<WeiyunAudioItem>,
     /// Whether another page is available (`0`/`1`).
     pub has_more: bool,
+    /// Total cloud audio count.
+    pub total: i64,
 }
 
 impl PageItems for GetWeiyunAudioResponse {
@@ -803,13 +809,15 @@ mod tests {
         assert_eq!(dislike.songs[0].id, "12");
 
         let rank: GetListenRankResponse =
-            from_value(&json!({"rank": [{"track": {"id": 9, "mid": "m9", "name": "晴天"}, "listenCnt": 42}]})).unwrap();
+            from_value(&json!({"rank": [{"track": {"id": 9, "mid": "m9", "name": "晴天"}, "listenCnt": 42}], "from": 0, "token": "tok"})).unwrap();
         assert_eq!(rank.rank.len(), 1);
         assert_eq!((rank.rank[0].track.mid.as_str(), rank.rank[0].listen_cnt), ("m9", 42));
+        assert_eq!(rank.token, "tok");
 
         let encoded = BASE64.encode("晴天.flac");
         let cloud: GetWeiyunAudioResponse = from_value(&json!({
             "has_more": 1,
+            "total": 2,
             "info_list": [
                 {"file_id": "f1", "filename": encoded, "matched": 1, "song_info": {"id": 1, "mid": "m1", "name": "晴天"}},
                 {"file_id": "f2", "filename": "plain.mp3", "matched": 2, "song_info": {}}
@@ -817,6 +825,7 @@ mod tests {
         }))
         .unwrap();
         assert!(cloud.has_more);
+        assert_eq!(cloud.total, 2);
         let items = cloud.into_items();
         assert_eq!(items[0].decoded_filename(), "晴天.flac");
         assert!(items[0].is_playable());
