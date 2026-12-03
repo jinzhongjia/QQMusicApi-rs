@@ -2,16 +2,110 @@ name: Release
 
 on:
   push:
-    tags: ["v*"]
-  # 手动触发只构建产物，不创建 Release，用于发版前试跑。
+    tags:
+      - "sdk-v*"
+      - "tui-v*"
+  # 手动触发仅验证构建与打包，不创建 GitHub Release，用于发版前试跑。
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Dry-run target (verifies & builds without creating a Release)"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - sdk
+          - tui
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: build (${{ matrix.target }})
+  sdk-verify:
+    name: sdk verify
+    if: >-
+      startsWith(github.ref, 'refs/tags/sdk-v') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'sdk' || inputs.target == 'both'))
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sdk-verify
+      - name: tag matches SDK crate versions
+        if: startsWith(github.ref, 'refs/tags/sdk-v')
+        shell: bash
+        run: |
+          api_ver=$(cargo pkgid -p qqmusic-api | sed 's/.*[#@]//')
+          derive_ver=$(cargo pkgid -p qqmusic-api-derive | sed 's/.*[#@]//')
+          if [ "$api_ver" != "$derive_ver" ]; then
+            echo "qqmusic-api ($api_ver) and qqmusic-api-derive ($derive_ver) versions do not match" >&2
+            exit 1
+          fi
+          if [ "sdk-v$api_ver" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match SDK version $api_ver" >&2
+            exit 1
+          fi
+      - name: check formatting
+        run: cargo fmt --all --check
+      - name: clippy (SDK)
+        run: |
+          cargo clippy -p qqmusic-api -p qqmusic-api-derive --all-targets --all-features --locked -- -D warnings
+          cargo clippy -p qqmusic-api -p qqmusic-api-derive --all-targets --no-default-features --locked -- -D warnings
+      - name: test (SDK)
+        run: |
+          cargo test -p qqmusic-api -p qqmusic-api-derive --locked
+          cargo test -p qqmusic-api --doc --locked
+      - name: docs (SDK)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc -p qqmusic-api -p qqmusic-api-derive --no-deps --all-features --locked
+          cargo doc -p qqmusic-api --no-deps --no-default-features --locked
+
+  sdk-release:
+    name: sdk release
+    needs: sdk-verify
+    if: startsWith(github.ref, 'refs/tags/sdk-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: create SDK release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prev_tag=$(git tag -l 'sdk-v*' --sort=-v:refname | grep -vxF "$GITHUB_REF_NAME" | head -n 1 || true)
+          if [ -z "$prev_tag" ]; then
+            prev_tag=$(git tag -l 'v*' --sort=-v:refname | head -n 1 || true)
+          fi
+          args=(
+            "$GITHUB_REF_NAME"
+            --repo "$GITHUB_REPOSITORY"
+            --title "$GITHUB_REF_NAME"
+            --verify-tag
+            --generate-notes
+          )
+          if [ -n "$prev_tag" ]; then
+            args+=(--notes-start-tag "$prev_tag")
+          fi
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
+
+  tui-build:
+    name: tui build (${{ matrix.target }})
+    if: >-
+      startsWith(github.ref, 'refs/tags/tui-v') ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'tui' || inputs.target == 'both'))
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,17 +123,17 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: tui-${{ matrix.target }}
       - name: install ALSA headers (qqmusic-tui audio output)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - name: tag matches crate version
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: tag matches TUI crate version
+        if: startsWith(github.ref, 'refs/tags/tui-v')
         shell: bash
         run: |
           version=$(cargo pkgid -p qqmusic-tui | sed 's/.*[#@]//')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match crate version $version" >&2
+          if [ "tui-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match qqmusic-tui version $version" >&2
             exit 1
           fi
       - run: cargo build -p qqmusic-tui --release --locked --target ${{ matrix.target }}
@@ -62,30 +156,49 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: tui-${{ matrix.target }}
           path: ${{ env.ASSET }}
           if-no-files-found: error
 
-  release:
-    name: release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+  tui-release:
+    name: tui release
+    needs: tui-build
+    if: startsWith(github.ref, 'refs/tags/tui-v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
+          pattern: tui-*
           path: dist
           merge-multiple: true
       - name: checksums
         working-directory: dist
         run: sha256sum * > SHA256SUMS
-      - name: create release
+      - name: create TUI release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" \
+          prev_tag=$(git tag -l 'tui-v*' --sort=-v:refname | grep -vxF "$GITHUB_REF_NAME" | head -n 1 || true)
+          if [ -z "$prev_tag" ]; then
+            prev_tag=$(git tag -l 'v*' --sort=-v:refname | head -n 1 || true)
+          fi
+          args=(
+            "$GITHUB_REF_NAME"
+            dist/*
+            --repo "$GITHUB_REPOSITORY"
+            --title "$GITHUB_REF_NAME"
+            --verify-tag
             --generate-notes
+          )
+          if [ -n "$prev_tag" ]; then
+            args+=(--notes-start-tag "$prev_tag")
+          fi
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
