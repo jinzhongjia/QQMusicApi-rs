@@ -7,7 +7,9 @@
 use qqmusic_api::error::ApiErrorKind;
 use qqmusic_api::modules::comment::{CommentPage, CommentTarget};
 use qqmusic_api::modules::lyric::LyricOptions;
-use qqmusic_api::modules::song::Quality;
+use qqmusic_api::modules::recommend::GuessRecommendOptions;
+use qqmusic_api::modules::search::SearchType;
+use qqmusic_api::modules::song::{Quality, SongFileType};
 use std::future::IntoFuture;
 
 use qqmusic_api::{Client, Error, Result};
@@ -42,17 +44,65 @@ fn check<T: std::fmt::Debug>(name: &str, result: Result<T>, verify: impl FnOnce(
 #[ignore = "requires network"]
 async fn live_public_endpoints() {
     let client = client();
-    check("hotkey", client.search().get_hotkey().await, |r| assert!(!r.vec_hotkey.is_empty()));
-    check("song detail", client.song().get_detail(SONG_MID).await, |r| assert_eq!(r.track.mid, SONG_MID));
-    check("lyric", client.lyric().get_lyric(SONG_MID).await, |r| assert!(!r.lyric.is_empty()));
-    check("album", client.album().get_detail(ALBUM_MID).await, |r| assert_eq!(r.album.album.mid, ALBUM_MID));
-    check("singer", client.singer().get_info(SINGER_MID).await, |r| assert_eq!(r.singer.mid, SINGER_MID));
-    check("top category", client.top().get_category().await, |r| assert!(!r.group.is_empty()));
-    check(
+    let mut soft = SoftCheck::default();
+    soft.check("hotkey", client.search().get_hotkey().await, |r| assert!(!r.vec_hotkey.is_empty()));
+    soft.check("song detail", client.song().get_detail(SONG_MID).await, |r| assert_eq!(r.track.mid, SONG_MID));
+    soft.check("lyric", client.lyric().get_lyric(SONG_MID).await, |r| assert!(!r.lyric.is_empty()));
+    soft.check("album", client.album().get_detail(ALBUM_MID).await, |r| assert_eq!(r.album.album.mid, ALBUM_MID));
+    soft.check("singer", client.singer().get_info(SINGER_MID).await, |r| assert_eq!(r.singer.mid, SINGER_MID));
+    soft.check("top category", client.top().get_category().await, |r| assert!(!r.group.is_empty()));
+    soft.check("top detail info", client.top().get_detail_info(TOP_ID, 10, 1).await, |r| {
+        assert!(!r.songs.is_empty());
+        if let Some(first) = r.info.songs.first() {
+            println!("  -> top #1 movement: {:?}", first.movement());
+        }
+    });
+    soft.check(
         "comments",
         client.comment().get_hot_comments(CommentTarget::song(SONG_ID), CommentPage::default()).await,
         |r| assert!(!r.comments.is_empty()),
     );
+    let categories = client.songlist().get_categories().await;
+    let first_cat_id = categories.as_ref().ok().and_then(|c| c.items().first().map(|item| item.id));
+    soft.check("songlist categories", categories, |r| assert!(!r.items().is_empty()));
+    if let Some(cat_id) = first_cat_id {
+        soft.check("songlist by category", client.songlist().get_by_category(cat_id, 1, 10).await, |r| {
+            assert!(!r.songlists.is_empty());
+        });
+    }
+    let radios = client.radio().get_list(None).await;
+    let first_radio_id = radios.as_ref().ok().and_then(|r| r.items().into_iter().find(|x| x.id != 99).map(|x| x.id));
+    soft.check("radio list", radios, |r| {
+        assert!(!r.items().is_empty());
+        assert!(!r.groups[0].name.is_empty(), "{r:?}");
+    });
+    if let Some(radio_id) = first_radio_id {
+        soft.check("radio songs", client.radio().get_songs(radio_id, true, 10, None).await, |r| {
+            assert!(!r.songs.is_empty());
+        });
+    }
+    soft.check("search desktop song", client.search().search_desktop("周杰伦", SearchType::Song, 1, 5).await, |r| {
+        assert!(!r.song.is_empty());
+    });
+    soft.check(
+        "search desktop singer",
+        client.search().search_desktop("周杰伦", SearchType::Singer, 1, 5).await,
+        |r| {
+            assert!(!r.singer.is_empty());
+        },
+    );
+    soft.check("search lite song", client.search().search_lite("周杰伦", SearchType::Song, 1, 5, None).await, |r| {
+        assert!(!r.song.is_empty());
+    });
+    soft.check("web cdn dispatch", client.song().get_web_cdn_dispatch(None).await, |r| {
+        assert!(!r.sip.is_empty());
+    });
+    soft.check(
+        "web vkey",
+        client.song().get_vkey_web([SONG_MID], SongFileType::MP3_128, None).expect("vkey req").await,
+        |r| assert!(!r.data.is_empty()),
+    );
+    soft.finish();
 }
 
 #[tokio::test]
@@ -162,7 +212,7 @@ fn friends_ok<T>(cred: &qqmusic_api::Credential, result: Result<T>) -> Result<Op
 #[ignore = "requires network and QQMUSIC_CREDENTIAL"]
 async fn live_auth_read_only() {
     use qqmusic_api::modules::private_message::SessionListOptions;
-    use qqmusic_api::modules::user::DislikeListKind;
+    use qqmusic_api::modules::user::{DislikeListKind, ListenRankPeriod};
 
     let Some((client, cred)) = auth_client() else { return };
     let euin = cred.encrypt_uin.as_str();
@@ -170,6 +220,9 @@ async fn live_auth_read_only() {
 
     soft.check("check_expired", client.login().check_expired(None).await, |r| assert!(!r, "credential expired"));
     soft.check("vip info", client.user().get_vip_info(None).await, |_| {});
+    soft.check("login info", client.user().get_login_info(None).await, |r| {
+        assert!(!r.info.nick.is_empty(), "{r:?}");
+    });
     soft.check("homepage", client.user().get_homepage(euin, None).await, |r| {
         assert!(!r.base_info.name.is_empty(), "{r:?}");
     });
@@ -185,10 +238,32 @@ async fn live_auth_read_only() {
     soft.check("fav albums", client.user().get_fav_album(euin, 1, 10, None).await, |_| {});
     soft.check("fav mvs", client.user().get_fav_mv(euin, 1, 10, None).await, |_| {});
     soft.check("music gene", client.user().get_music_gene(euin, None).await, |_| {});
+    soft.check("listen rank", client.user().get_listen_rank(ListenRankPeriod::Week, None, None).await, |_| {});
+    soft.check("weiyun audio", client.user().get_weiyun_audio(1, 10, None).await, |_| {});
     soft.check("dislike songs", client.user().get_dislike_list(DislikeListKind::Songs, 1, 0, None).await, |r| {
         assert_eq!(r.retcode, 0, "{r:?}");
     });
     soft.check("guess recommend", client.recommend().get_guess_recommend(None).await, |_| {});
+    soft.check(
+        "guess recommend first_play",
+        client.recommend().get_guess_recommend_with(GuessRecommendOptions::first_play(5), None).await,
+        |r| assert!(!r.songs.is_empty(), "{r:?}"),
+    );
+    soft.check("daily songs", client.recommend().get_daily_songs(None).await, |r| {
+        assert!(!r.songs.is_empty(), "{r:?}");
+    });
+    soft.check("song is_fav_by_mid", client.song().is_fav_by_mid(&[SONG_MID], None).await, |r| {
+        println!("  -> song is_fav={:?}", r.is_fav(SONG_MID));
+    });
+    soft.check("songlist is_fav", client.songlist().is_fav(&[SONGLIST_ID], None).await, |r| {
+        println!("  -> songlist is_fav={:?}", r.is_fav(&SONGLIST_ID.to_string()));
+    });
+    soft.check("album is_fav", client.album().is_fav(&[ALBUM_MID], None).await, |r| {
+        println!("  -> album is_fav={:?}", r.is_fav(ALBUM_MID));
+    });
+    soft.check("singer is_followed (ag-1)", client.singer().is_followed(&[SINGER_MID], None).await, |r| {
+        println!("  -> singer is_followed={:?}", r.is_followed(SINGER_MID));
+    });
     let sound_power = client.sound_power().get_detail(None).await;
     let hugevip = sound_power.as_ref().is_ok_and(|r| r.is_hugevip != 0);
     soft.check("sound power", sound_power, |_| {});
@@ -219,11 +294,17 @@ async fn live_auth_songlist_roundtrip() {
     let Some((client, _)) = auth_client() else { return };
     let songlist = client.songlist();
     let name = format!("qqmusic-api-live-{}", std::process::id());
-    let created = songlist.create(&name, None).await.expect("create");
+    let created = songlist.create_with(&name, true, None).await.expect("create_with private");
     assert_eq!(created.ret_code, 0, "{created:?}");
     assert!(created.dirid > 0, "{created:?}");
 
     let result = async {
+        let info = songlist.get_ai_diss_info(created.dirid, None).await?;
+        assert_eq!(info.info.dir_show, 2, "expected private playlist: {info:?}");
+        let renamed_name = format!("{name}-renamed");
+        let renamed = songlist.rename(created.dirid, &renamed_name, None).await?;
+        assert_eq!(renamed.ret_code, 0, "{renamed:?}");
+
         let added = [(SONG_ID, 0), (LYRIC_EXTRAS_SONG_ID, 0)];
         assert!(songlist.add_songs(created.dirid, &added, created.id, None).await?, "add_songs");
         let detail = songlist.get_detail(created.id).await?;
@@ -295,6 +376,34 @@ async fn live_auth_fav_roundtrip() {
     assert!(unfav.failed_album_id.is_empty(), "{unfav:?}");
     assert!(listed, "favourited album not listed");
     println!("fav/unfav album: ok");
+
+    let fav_mid = client.album().fav_album_by_mid(&[ALBUM_MID], None).await.expect("fav_album_by_mid");
+    assert!(fav_mid.failed_album_mid.is_empty(), "{fav_mid:?}");
+    let status = client.album().is_fav(&[ALBUM_MID], None).await.expect("album is_fav");
+    let unfav_mid =
+        undo("del_fav_album_by_mid", || async { client.album().del_fav_album_by_mid(&[ALBUM_MID], None).await }).await;
+    assert!(unfav_mid.failed_album_mid.is_empty(), "{unfav_mid:?}");
+    assert!(status.is_fav(ALBUM_MID), "album should be marked favourited: {status:?}");
+    println!("fav/unfav album by mid: ok");
+}
+
+/// Follow and unfollow a singer over Web `ag-1` encryption. Skipped if already followed.
+#[tokio::test]
+#[ignore = "requires network and QQMUSIC_CREDENTIAL"]
+async fn live_auth_singer_follow_roundtrip() {
+    let Some((client, _)) = auth_client() else { return };
+    let before = client.singer().is_followed(&[SINGER_MID], None).await.expect("is_followed");
+    if before.is_followed(SINGER_MID) {
+        println!("follow/unfollow singer: already followed, skipped");
+        return;
+    }
+    let followed = client.singer().follow(SINGER_MID, None).await.expect("follow");
+    assert_eq!(followed.code, 0, "{followed:?}");
+    let after = client.singer().is_followed(&[SINGER_MID], None).await.expect("is_followed after");
+    let unfollowed = undo("unfollow_singer", || client.singer().unfollow(SINGER_MID, None).into_future()).await;
+    assert_eq!(unfollowed.code, 0, "{unfollowed:?}");
+    assert!(after.is_followed(SINGER_MID), "singer should be followed: {after:?}");
+    println!("follow/unfollow singer (ag-1): ok");
 }
 
 /// Post a comment on a song and delete it again.
