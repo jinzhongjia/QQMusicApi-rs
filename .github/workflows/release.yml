@@ -96,7 +96,8 @@ jobs:
           if [ -n "$prev_tag" ]; then
             args+=(--notes-start-tag "$prev_tag")
           fi
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          version="${GITHUB_REF_NAME#sdk-v}"
+          if [[ "$version" == *-* ]]; then
             args+=(--prerelease)
           fi
           gh release create "${args[@]}"
@@ -198,7 +199,8 @@ jobs:
           if [ -n "$prev_tag" ]; then
             args+=(--notes-start-tag "$prev_tag")
           fi
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+          version="${GITHUB_REF_NAME#tui-v}"
+          if [[ "$version" == *-* ]]; then
             args+=(--prerelease)
           fi
           gh release create "${args[@]}"
