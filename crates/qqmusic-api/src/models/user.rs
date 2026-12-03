@@ -1,9 +1,11 @@
 //! User models.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::base::{Album, Mv, Singer, SongList};
+use super::base::{Album, Mv, Singer, Song, SongList};
 use crate::FromJson;
 use crate::pagination::PageItems;
 
@@ -647,6 +649,94 @@ pub struct DislikeListData {
     pub token: String,
 }
 
+/// Single entry in a personal listening rank (`music.individuation.ListenReportSvr :: GetRank`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct ListenRankItem {
+    /// Song info.
+    pub track: Song,
+    /// Play count during the requested period.
+    #[json(alias("listenCnt", "listen_cnt"))]
+    pub listen_cnt: i64,
+}
+
+/// `UserApi::get_listen_rank` response.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct GetListenRankResponse {
+    /// Ranked songs.
+    pub rank: Vec<ListenRankItem>,
+}
+
+fn normalize_weiyun_song_info(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    let invalid_song = match map.get("song_info") {
+        Some(Value::Object(song)) => song.get("id").is_none() || song.get("id").and_then(Value::as_i64) == Some(0),
+        Some(Value::Null) | None => false,
+        Some(_) => true,
+    };
+    if invalid_song {
+        map.insert("song_info".into(), Value::Null);
+    }
+}
+
+/// Single file entry from Weiyun cloud music (`music.WeiyunMusic.WeiyunMusicRead :: GetMatchAudio`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default, preprocess = "normalize_weiyun_song_info")]
+pub struct WeiyunAudioItem {
+    /// Cloud file id.
+    pub file_id: String,
+    /// Raw filename returned by the server (often Base64-encoded UTF-8).
+    pub filename: String,
+    /// Match status (`2` typically means unmatched/unplayable).
+    pub matched: i64,
+    /// Matched QQ Music track, if available.
+    pub song_info: Option<Song>,
+}
+
+impl WeiyunAudioItem {
+    /// Decode [`Self::filename`] from Base64 UTF-8 when valid and printable,
+    /// otherwise return the raw filename or fall back to the matched song's name.
+    pub fn decoded_filename(&self) -> String {
+        if !self.filename.is_empty() {
+            if let Ok(bytes) = BASE64.decode(self.filename.trim())
+                && let Ok(decoded) = String::from_utf8(bytes)
+                && !decoded.is_empty()
+                && !decoded.chars().any(char::is_control)
+            {
+                return decoded;
+            }
+            return self.filename.clone();
+        }
+        self.song_info.as_ref().map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    /// Whether this cloud entry is matched to a playable QQ Music track.
+    pub fn is_playable(&self) -> bool {
+        self.matched != 2 && self.song_info.as_ref().is_some_and(|s| !s.mid.is_empty())
+    }
+}
+
+/// `UserApi::get_weiyun_audio` response.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, FromJson)]
+#[json(default)]
+pub struct GetWeiyunAudioResponse {
+    /// Matched cloud audio items.
+    #[json(alias = "info_list")]
+    pub items: Vec<WeiyunAudioItem>,
+    /// Whether another page is available (`0`/`1`).
+    pub has_more: bool,
+}
+
+impl PageItems for GetWeiyunAudioResponse {
+    type Item = WeiyunAudioItem;
+    fn into_items(self) -> Vec<WeiyunAudioItem> {
+        self.items
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -711,5 +801,27 @@ mod tests {
         let dislike: DislikeListData =
             from_value(&json!({"Retcode": 0, "Songs": [{"ID": 12, "Name": "s"}], "Page": 1})).unwrap();
         assert_eq!(dislike.songs[0].id, "12");
+
+        let rank: GetListenRankResponse =
+            from_value(&json!({"rank": [{"track": {"id": 9, "mid": "m9", "name": "晴天"}, "listenCnt": 42}]})).unwrap();
+        assert_eq!(rank.rank.len(), 1);
+        assert_eq!((rank.rank[0].track.mid.as_str(), rank.rank[0].listen_cnt), ("m9", 42));
+
+        let encoded = BASE64.encode("晴天.flac");
+        let cloud: GetWeiyunAudioResponse = from_value(&json!({
+            "has_more": 1,
+            "info_list": [
+                {"file_id": "f1", "filename": encoded, "matched": 1, "song_info": {"id": 1, "mid": "m1", "name": "晴天"}},
+                {"file_id": "f2", "filename": "plain.mp3", "matched": 2, "song_info": {}}
+            ]
+        }))
+        .unwrap();
+        assert!(cloud.has_more);
+        let items = cloud.into_items();
+        assert_eq!(items[0].decoded_filename(), "晴天.flac");
+        assert!(items[0].is_playable());
+        assert_eq!(items[1].decoded_filename(), "plain.mp3");
+        assert!(!items[1].is_playable());
+        assert!(items[1].song_info.is_none());
     }
 }

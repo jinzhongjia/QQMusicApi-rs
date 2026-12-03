@@ -96,6 +96,7 @@ pub mod login;
 pub mod lyric;
 pub mod mv;
 pub mod private_message;
+pub mod radio;
 pub mod recommend;
 pub mod search;
 pub mod singer;
@@ -139,6 +140,11 @@ impl Client {
     /// Private message APIs.
     pub fn private_message(&self) -> private_message::PrivateMessageApi {
         private_message::PrivateMessageApi::new(self)
+    }
+
+    /// Radio APIs.
+    pub fn radio(&self) -> radio::RadioApi {
+        radio::RadioApi::new(self)
     }
 
     /// Recommendation APIs.

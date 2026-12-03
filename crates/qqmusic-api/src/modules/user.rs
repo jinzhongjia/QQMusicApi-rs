@@ -6,13 +6,42 @@ use crate::credential::Credential;
 use crate::error::Result;
 use crate::models::songlist::GetSonglistDetailResponse;
 use crate::models::user::{
-    DislikeListData, LoginUserInfoResponse, UserCreatedSonglistResponse, UserFavAlbumResponse, UserFavMvResponse,
-    UserFavSonglistResponse, UserFriendListResponse, UserHomepageResponse, UserMusicGeneResponse,
-    UserRelationListResponse, UserVipInfoResponse,
+    DislikeListData, GetListenRankResponse, GetWeiyunAudioResponse, LoginUserInfoResponse, UserCreatedSonglistResponse,
+    UserFavAlbumResponse, UserFavMvResponse, UserFavSonglistResponse, UserFriendListResponse, UserHomepageResponse,
+    UserMusicGeneResponse, UserRelationListResponse, UserVipInfoResponse,
 };
 use crate::modules::songlist::LIKE_DIRID;
 use crate::pagination::{FnStrategy, OffsetStrategy, PageStrategy, Paged};
 use crate::request::CgiRequest;
+
+/// Time window of [`UserApi::get_listen_rank`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ListenRankPeriod {
+    /// Daily listening rank (`type = 1`).
+    Day,
+    /// Weekly listening rank (`type = 2`).
+    #[default]
+    Week,
+    /// Monthly listening rank (`type = 3`).
+    Month,
+    /// Yearly listening rank (`type = 4`).
+    Year,
+    /// Arbitrary server period code.
+    Custom(i64),
+}
+
+impl ListenRankPeriod {
+    /// Raw integer `type` parameter sent to `GetRank`.
+    pub fn code(self) -> i64 {
+        match self {
+            Self::Day => 1,
+            Self::Week => 2,
+            Self::Month => 3,
+            Self::Year => 4,
+            Self::Custom(code) => code,
+        }
+    }
+}
 
 /// Section of [`UserApi::get_dislike_list`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -438,6 +467,57 @@ impl UserApi {
             .await?;
         Ok(retcode_ok(&data))
     }
+
+    /// Personal listening rank (`music.individuation.ListenReportSvr :: GetRank`, login required).
+    ///
+    /// Pass an optional `date` string when requesting a specific historical period.
+    pub fn get_listen_rank(
+        &self,
+        period: ListenRankPeriod,
+        date: Option<&str>,
+        credential: Option<Credential>,
+    ) -> CgiRequest<GetListenRankResponse> {
+        let mut param = json!({
+            "type": period.code(),
+            "uin": "",
+            "version": "v2",
+            "token": "",
+        });
+        if let Some(date) = date.filter(|d| !d.is_empty()) {
+            param["date"] = json!(date);
+        }
+        self.login_cgi("music.individuation.ListenReportSvr", "GetRank", param, credential)
+    }
+
+    /// Weiyun cloud matched audio files (`music.WeiyunMusic.WeiyunMusicRead :: GetMatchAudio`, login required).
+    ///
+    /// Uses 1-based `page` pagination.
+    pub fn get_weiyun_audio(
+        &self,
+        page: i64,
+        page_size: i64,
+        credential: Option<Credential>,
+    ) -> Paged<GetWeiyunAudioResponse> {
+        let start_page = page.max(1);
+        let uin = credential.as_ref().map_or_else(|| self.client.credential().uin(), Credential::uin);
+        Paged::new(
+            self.login_cgi(
+                "music.WeiyunMusic.WeiyunMusicRead",
+                "GetMatchAudio",
+                json!({
+                    "uin": uin,
+                    "file_id": "",
+                    "page_no": start_page,
+                    "page_size": page_size,
+                }),
+                credential,
+            ),
+            PageStrategy::new("page_no")
+                .start_page(start_page)
+                .page_size(page_size)
+                .has_more(|r: &GetWeiyunAudioResponse| Some(r.has_more && !r.items.is_empty())),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -557,5 +637,32 @@ mod tests {
         assert_eq!(last_req0(&mock)["param"], json!({"DelType": 3, "Token": "tk"}));
         let first = mock.requests()[mock.request_count() - 2].json_body().unwrap();
         assert_eq!(first["req_0"]["param"]["ISOnlyGetToken"], true);
+    }
+
+    #[tokio::test]
+    async fn listen_rank_and_weiyun_audio() {
+        let (client, mock) = logged_in_client();
+        push_cgi(&mock, json!({"rank": [{"track": {"id": 1, "mid": "a"}, "listenCnt": 9}]}));
+        let rank = client.user().get_listen_rank(ListenRankPeriod::Week, Some("2026-01"), None).await.unwrap();
+        assert_eq!(rank.rank[0].listen_cnt, 9);
+        let req = last_req0(&mock);
+        assert_eq!(req["module"], "music.individuation.ListenReportSvr");
+        assert_eq!(req["method"], "GetRank");
+        assert_eq!(req["param"], json!({"type": 2, "uin": "", "version": "v2", "token": "", "date": "2026-01"}));
+
+        push_cgi(
+            &mock,
+            json!({"has_more": 1, "info_list": [{"file_id": "f1", "filename": "a.mp3", "matched": 1, "song_info": {"id": 1, "mid": "m1"}}]}),
+        );
+        push_cgi(
+            &mock,
+            json!({"has_more": 0, "info_list": [{"file_id": "f2", "filename": "b.mp3", "matched": 1, "song_info": {"id": 2, "mid": "m2"}}]}),
+        );
+        let items = client.user().get_weiyun_audio(1, 2000, None).collect_items(None).await.unwrap();
+        assert_eq!(items.len(), 2);
+        let req = last_req0(&mock);
+        assert_eq!(req["module"], "music.WeiyunMusic.WeiyunMusicRead");
+        assert_eq!(req["method"], "GetMatchAudio");
+        assert_eq!(req["param"], json!({"uin": "10001", "file_id": "", "page_no": 2, "page_size": 2000}));
     }
 }
