@@ -3,6 +3,8 @@
 //! ```sh
 //! # credential saved by the `qrcode_login` example
 //! cargo run --example song_url -- 0039MnYb0qxYhV
+//! # request up to master / hires (uses `query_song` metadata so unavailable tiers are skipped)
+//! cargo run --example song_url -- 003OUlho2HcRHC master
 //! # pin ct, use another CDN
 //! QQMUSIC_CT=24 QQMUSIC_CDN=https://ws.stream.qqmusic.qq.com/ cargo run --example song_url -- 0039MnYb0qxYhV
 //! ```
@@ -15,6 +17,7 @@ const CREDENTIAL_PATH: &str = ".qqmusic/credential.json";
 #[tokio::main]
 async fn main() -> qqmusic_api::Result<()> {
     let mid = std::env::args().nth(1).unwrap_or_else(|| "0039MnYb0qxYhV".to_string());
+    let quality = std::env::args().nth(2).and_then(|s| Quality::parse(&s)).unwrap_or(Quality::Lossless);
 
     let mut bypass = BypassConfig::default();
     if let Some(ct) = std::env::var("QQMUSIC_CT").ok().and_then(|v| v.parse().ok()) {
@@ -34,7 +37,16 @@ async fn main() -> qqmusic_api::Result<()> {
     }
     let client = builder.build()?;
 
-    match client.song().playable_url(&mid, None, Quality::Lossless).await? {
+    let resolved = if quality.requires_file_metadata() {
+        let tracks = client.song().query_song([mid.as_str()])?.await?.tracks;
+        match tracks.first() {
+            Some(song) => client.song().playable_url_for_song(song, quality).await?,
+            None => None,
+        }
+    } else {
+        client.song().playable_url(&mid, None, quality).await?
+    };
+    match resolved {
         Some(url) => println!("[{}] {}\n{}", url.quality.as_str(), url.filename, url.url),
         None => println!("没有可用的播放链接 (无版权或需要会员)"),
     }

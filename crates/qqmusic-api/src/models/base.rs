@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::FromJson;
+use crate::modules::song::{Quality, SongFileType, ladder_for_available};
 
 /// Supported cover sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
@@ -152,7 +153,10 @@ pub struct File {
     pub size_320mp3: i64,
     /// FLAC.
     pub size_flac: i64,
-    /// Hi-Res FLAC.
+    /// Hi-Res FLAC (`RS01`).
+    ///
+    /// Populated by search, charts, playlists, and [`SongApi::query_song`](crate::modules::song::SongApi::query_song);
+    /// web [`SongApi::get_detail`](crate::modules::song::SongApi::get_detail) returns `0`.
     pub size_hires: i64,
     /// DTS.
     pub size_dts: i64,
@@ -166,8 +170,90 @@ pub struct File {
     pub size_96ogg: i64,
     /// Dolby.
     pub size_dolby: i64,
-    /// New size list.
+    /// New size list (`size_new[0]` = Master tape `AI00`, `size_new[1]` = Atmos 2.0 `Q000`,
+    /// `size_new[2]` = Atmos 5.1 `Q001`).
     pub size_new: Vec<i64>,
+}
+
+impl File {
+    /// Whether this metadata carries at least one non-zero audio size field.
+    ///
+    /// Returns `false` for placeholder or incomplete [`File`] values where all
+    /// size fields are `0`, so callers can distinguish "unknown" from "absent".
+    pub fn has_size_metadata(&self) -> bool {
+        self.size_128mp3 > 0
+            || self.size_320mp3 > 0
+            || self.size_flac > 0
+            || self.size_hires > 0
+            || self.size_192ogg > 0
+            || self.size_96ogg > 0
+            || self.size_192aac > 0
+            || self.size_96aac > 0
+            || self.size_48aac > 0
+            || self.size_24aac > 0
+            || self.size_dts > 0
+            || self.size_dolby > 0
+            || self.size_new.iter().any(|&s| s > 0)
+    }
+
+    /// Byte size recorded for `file_type`, or `None` if `file_type` has no
+    /// known size field on [`File`].
+    pub fn file_size(&self, file_type: &SongFileType) -> Option<i64> {
+        match file_type.code.as_ref() {
+            "AI00" | "AIM0" => Some(self.size_new.first().copied().unwrap_or(0)),
+            "Q000" | "Q0M0" => Some(self.size_new.get(1).copied().unwrap_or(0)),
+            "Q001" | "Q0M1" => Some(self.size_new.get(2).copied().unwrap_or(0)),
+            "RS01" => Some(self.size_hires),
+            "F000" | "F0M0" => Some(self.size_flac),
+            "M800" => Some(self.size_320mp3),
+            "M500" => Some(self.size_128mp3),
+            "O600" | "O6M0" => Some(self.size_192ogg),
+            "O400" | "O4M0" => Some(self.size_96ogg),
+            "C600" => Some(self.size_192aac),
+            "C400" => Some(self.size_96aac),
+            "C200" => Some(self.size_48aac),
+            "D004" | "D0M4" => Some(self.size_dolby),
+            "DT03" | "DTM3" => Some(self.size_dts),
+            "RS02" => Some(self.size_try),
+            _ => None,
+        }
+    }
+
+    /// Whether this song's metadata confirms `file_type` exists (`size > 0`).
+    ///
+    /// Returns `None` when [`Self::has_size_metadata`] is `false` or when
+    /// `file_type` has no corresponding size field.
+    pub fn has_file_type(&self, file_type: &SongFileType) -> Option<bool> {
+        if !self.has_size_metadata() {
+            return None;
+        }
+        self.file_size(file_type).map(|size| size > 0)
+    }
+
+    /// Whether this song's metadata confirms `quality` exists (`size > 0`).
+    pub fn has_quality(&self, quality: Quality) -> Option<bool> {
+        self.has_file_type(&quality.file_type())
+    }
+
+    /// Standard [`Quality`] tiers confirmed available by this metadata,
+    /// ordered from highest to lowest. Empty when [`Self::has_size_metadata`] is `false`.
+    pub fn available_qualities(&self) -> Vec<Quality> {
+        if !self.has_size_metadata() {
+            return Vec::new();
+        }
+        Quality::ALL.iter().copied().filter(|&q| self.has_quality(q) == Some(true)).collect()
+    }
+
+    /// Build a safe playback quality ladder up to `max_quality` without issuing
+    /// any network probe requests.
+    ///
+    /// Uses [`Self::available_qualities`] so metadata-gated tiers (`Master` and
+    /// `HiRes`) are only requested when confirmed present; falls back to
+    /// [`DEFAULT_LADDER`](crate::modules::song::DEFAULT_LADDER) when size
+    /// metadata is absent.
+    pub fn quality_ladder(&self, max_quality: Quality) -> Vec<(Quality, SongFileType)> {
+        ladder_for_available(&self.available_qualities(), max_quality)
+    }
 }
 
 /// Pay information.
@@ -321,6 +407,11 @@ impl Song {
     pub fn singer_names(&self) -> String {
         self.singer.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join("/")
     }
+
+    /// Standard [`Quality`] tiers confirmed available by `self.file`, highest first.
+    pub fn available_qualities(&self) -> Vec<Quality> {
+        self.file.available_qualities()
+    }
 }
 
 /// Favourite / fan status map returned by `IsSongFanByMid`, `IsPlaylistFan`, and `IsAlbumFan`.
@@ -390,6 +481,17 @@ mod tests {
         assert!(from_value::<Song>(&json!({"mid": "x"})).is_err(), "id is required");
         let empty = Song { id: 1, mid: "m".into(), ..Song::default() };
         assert_eq!(empty.cover_url(CoverSize::S300), "");
+        assert!(empty.available_qualities().is_empty());
+        assert_eq!(song.available_qualities(), vec![Quality::Master, Quality::HiRes, Quality::Lossless]);
+        assert_eq!(song.file.has_quality(Quality::Master), Some(true));
+        assert_eq!(song.file.has_quality(Quality::HiRes), Some(true));
+        assert_eq!(song.file.has_quality(Quality::High), Some(false));
+        assert_eq!(song.file.has_file_type(&SongFileType::custom("ZZ99", ".bin", false)), None);
+        assert_eq!(File::default().has_quality(Quality::HiRes), None);
+        assert_eq!(
+            File::default().quality_ladder(Quality::Master).iter().map(|(q, _)| *q).collect::<Vec<_>>(),
+            vec![Quality::Lossless, Quality::High, Quality::Standard]
+        );
     }
 
     #[test]

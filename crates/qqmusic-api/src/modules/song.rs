@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::credential::Credential;
 use crate::error::{Error, Result};
-use crate::models::base::FavStatusResponse;
+use crate::models::base::{FavStatusResponse, File, Song};
 use crate::models::song::{
     GetCdnDispatchResponse, GetFavNumResponse, GetOtherVersionResponse, GetProducerResponse, GetRelatedMvResponse,
     GetRelatedSonglistResponse, GetSheetResponse, GetSimilarSongResponse, GetSongDetailResponse, GetSongLabelsResponse,
@@ -269,10 +269,23 @@ impl From<String> for SongQuery {
     }
 }
 
-/// Playback quality tier (bypass quality ladder).
+/// Playback quality tier (highest first).
+///
+/// Higher tiers such as [`Quality::Master`] (`AI00`) and [`Quality::HiRes`] (`RS01`)
+/// require a VIP/SVIP credential and should only be requested when the song's
+/// [`File`] metadata confirms the file exists — otherwise the vkey server may still
+/// sign a URL that returns HTTP 404 from the CDN (observed for `RS01` when
+/// `size_hires == 0`). Use [`File::quality_ladder`], [`ladder_for_available`], or
+/// [`SongApi::playable_url_for_song`] / [`SongApi::playable_urls_for_song`] so those
+/// tiers are automatically gated without issuing extra probe requests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Quality {
+    /// Master tape (`AI00`, 192kHz / 24bit FLAC).
+    Master,
+    /// Hi-Res (`RS01`, 96kHz / 24bit FLAC).
+    HiRes,
     /// Lossless (FLAC).
     Lossless,
     /// High (320k).
@@ -283,9 +296,19 @@ pub enum Quality {
 }
 
 impl Quality {
-    /// Name used by decky-music.
+    /// All standard quality tiers, ordered from highest to lowest.
+    pub const ALL: &'static [Self] = &[Self::Master, Self::HiRes, Self::Lossless, Self::High, Self::Standard];
+
+    /// All standard quality tiers, ordered from highest to lowest.
+    pub const fn all() -> &'static [Self] {
+        Self::ALL
+    }
+
+    /// Canonical lowercase name (matches serde serialization).
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Master => "master",
+            Self::HiRes => "hires",
             Self::Lossless => "lossless",
             Self::High => "high",
             Self::Standard => "standard",
@@ -295,11 +318,30 @@ impl Quality {
     /// Parse a name (unknown names return `None`).
     pub fn parse(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
-            "lossless" | "sq" | "flac" => Some(Self::Lossless),
-            "high" | "hq" | "320" => Some(Self::High),
-            "standard" | "std" | "128" => Some(Self::Standard),
+            "master" | "ai00" => Some(Self::Master),
+            "hires" | "hi-res" | "hi_res" | "hr" | "rs01" => Some(Self::HiRes),
+            "lossless" | "sq" | "flac" | "f000" => Some(Self::Lossless),
+            "high" | "hq" | "320" | "m800" => Some(Self::High),
+            "standard" | "std" | "128" | "m500" => Some(Self::Standard),
             _ => None,
         }
+    }
+
+    /// Unencrypted [`SongFileType`] corresponding to this tier.
+    pub const fn file_type(self) -> SongFileType {
+        match self {
+            Self::Master => SongFileType::MASTER,
+            Self::HiRes => SongFileType::HIRES,
+            Self::Lossless => SongFileType::FLAC,
+            Self::High => SongFileType::MP3_320,
+            Self::Standard => SongFileType::MP3_128,
+        }
+    }
+
+    /// Whether this tier should only be requested after verifying availability
+    /// from song [`File`] metadata (avoiding CDN 404 on songs lacking the asset).
+    pub const fn requires_file_metadata(self) -> bool {
+        matches!(self, Self::Master | Self::HiRes)
     }
 }
 
@@ -308,7 +350,18 @@ impl Quality {
 /// Lossless means FLAC: `O801` ([`SongFileType::OGG_640`]) is served as the 4-channel
 /// accompaniment stems ([`SongFileType::ACCOM`]), so songs without FLAC fall back to 320k.
 /// [`SongFileType::OGG_320`] is left out because its `purl` often points at a missing file.
+/// [`Quality::Master`] and [`Quality::HiRes`] are excluded here and included in
+/// [`FULL_LADDER`] instead so callers without [`File`] metadata never blind-request `RS01`.
 pub const DEFAULT_LADDER: [(Quality, SongFileType); 3] = [
+    (Quality::Lossless, SongFileType::FLAC),
+    (Quality::High, SongFileType::MP3_320),
+    (Quality::Standard, SongFileType::MP3_128),
+];
+
+/// Full quality ladder including metadata-gated high-resolution tiers (`Master` and `HiRes`).
+pub const FULL_LADDER: [(Quality, SongFileType); 5] = [
+    (Quality::Master, SongFileType::MASTER),
+    (Quality::HiRes, SongFileType::HIRES),
     (Quality::Lossless, SongFileType::FLAC),
     (Quality::High, SongFileType::MP3_320),
     (Quality::Standard, SongFileType::MP3_128),
@@ -317,6 +370,24 @@ pub const DEFAULT_LADDER: [(Quality, SongFileType); 3] = [
 /// Tiers from `max` downwards.
 pub fn ladder_from(ladder: &[(Quality, SongFileType)], max: Quality) -> Vec<(Quality, SongFileType)> {
     ladder.iter().filter(|(q, _)| *q >= max).cloned().collect()
+}
+
+/// Build a safe quality ladder capped at `max_quality` using a song's known
+/// `available` qualities (for example from [`File::available_qualities`]).
+///
+/// * When `available` is empty (metadata unknown), falls back to
+///   [`DEFAULT_LADDER`] so metadata-gated tiers (`Master` / `HiRes`) are never
+///   blindly requested.
+/// * When `available` is non-empty, keeps tiers in [`FULL_LADDER`] order that
+///   are `>= max_quality` and present in `available`; if none match (e.g. a
+///   track whose metadata only advertises AAC), falls back to [`DEFAULT_LADDER`].
+pub fn ladder_for_available(available: &[Quality], max_quality: Quality) -> Vec<(Quality, SongFileType)> {
+    if available.is_empty() {
+        return ladder_from(&DEFAULT_LADDER, max_quality);
+    }
+    let filtered: Vec<(Quality, SongFileType)> =
+        FULL_LADDER.iter().filter(|(q, _)| *q >= max_quality && available.contains(q)).cloned().collect();
+    if filtered.is_empty() { ladder_from(&DEFAULT_LADDER, max_quality) } else { filtered }
 }
 
 /// Result of [`SongApi::playable_url`].
@@ -491,11 +562,16 @@ impl SongApi {
         Ok(request)
     }
 
-    /// Best playable URL up to `max_quality` (decky-music bypass ladder).
+    /// Best playable URL up to `max_quality` using [`DEFAULT_LADDER`].
     ///
     /// All tiers are requested in a single call; the highest tier with a
     /// `purl` wins. Returns `None` when no tier is available (no copyright /
     /// VIP required).
+    ///
+    /// Because this method receives no [`File`] metadata, metadata-gated tiers
+    /// ([`Quality::Master`], [`Quality::HiRes`]) are capped at
+    /// [`Quality::Lossless`]. Prefer [`Self::playable_url_for_song`] or
+    /// [`Self::playable_url_for_file`] when you have song metadata.
     pub async fn playable_url(
         &self,
         mid: &str,
@@ -505,6 +581,62 @@ impl SongApi {
         self.playable_url_with_ladder(mid, media_mid, &ladder_from(&DEFAULT_LADDER, max_quality)).await
     }
 
+    /// All signed playable URL candidates up to `max_quality` using [`DEFAULT_LADDER`],
+    /// ordered from highest to lowest quality.
+    ///
+    /// Returned in a single vkey request so a player can fall back to the next
+    /// tier on CDN 403/404 without issuing extra vkey or probe requests.
+    pub async fn playable_urls(
+        &self,
+        mid: &str,
+        media_mid: Option<&str>,
+        max_quality: Quality,
+    ) -> Result<Vec<PlayableUrl>> {
+        self.playable_urls_with_ladder(mid, media_mid, &ladder_from(&DEFAULT_LADDER, max_quality)).await
+    }
+
+    /// Best playable URL up to `max_quality` using [`File`] metadata to safely
+    /// gate [`Quality::Master`] and [`Quality::HiRes`] with zero extra requests.
+    pub async fn playable_url_for_file(
+        &self,
+        mid: &str,
+        file: &File,
+        max_quality: Quality,
+    ) -> Result<Option<PlayableUrl>> {
+        Ok(self.playable_urls_for_file(mid, file, max_quality).await?.into_iter().next())
+    }
+
+    /// All signed playable URL candidates up to `max_quality` using [`File`]
+    /// metadata to safely gate [`Quality::Master`] and [`Quality::HiRes`].
+    pub async fn playable_urls_for_file(
+        &self,
+        mid: &str,
+        file: &File,
+        max_quality: Quality,
+    ) -> Result<Vec<PlayableUrl>> {
+        let media_mid = (!file.media_mid.is_empty()).then_some(file.media_mid.as_str());
+        let ladder = file.quality_ladder(max_quality);
+        self.playable_urls_with_ladder(mid, media_mid, &ladder).await
+    }
+
+    /// Best playable URL for a [`Song`] up to `max_quality`, using `song.file`
+    /// to safely gate [`Quality::Master`] and [`Quality::HiRes`] without extra
+    /// network requests.
+    pub async fn playable_url_for_song(&self, song: &Song, max_quality: Quality) -> Result<Option<PlayableUrl>> {
+        Ok(self.playable_urls_for_song(song, max_quality).await?.into_iter().next())
+    }
+
+    /// All signed playable URL candidates for a [`Song`] up to `max_quality`,
+    /// ordered from highest to lowest quality.
+    ///
+    /// Uses `song.mid`, `song.file.media_mid`, `song.r#type`, and
+    /// [`File::quality_ladder`] in a single vkey request.
+    pub async fn playable_urls_for_song(&self, song: &Song, max_quality: Quality) -> Result<Vec<PlayableUrl>> {
+        let media_mid = (!song.file.media_mid.is_empty()).then_some(song.file.media_mid.as_str());
+        let ladder = song.file.quality_ladder(max_quality);
+        self.resolve_playable_ladder(&song.mid, media_mid, song.r#type, &ladder).await
+    }
+
     /// [`playable_url`](Self::playable_url) with a custom ladder.
     pub async fn playable_url_with_ladder(
         &self,
@@ -512,6 +644,26 @@ impl SongApi {
         media_mid: Option<&str>,
         ladder: &[(Quality, SongFileType)],
     ) -> Result<Option<PlayableUrl>> {
+        Ok(self.playable_urls_with_ladder(mid, media_mid, ladder).await?.into_iter().next())
+    }
+
+    /// [`playable_urls`](Self::playable_urls) with a custom ladder.
+    pub async fn playable_urls_with_ladder(
+        &self,
+        mid: &str,
+        media_mid: Option<&str>,
+        ladder: &[(Quality, SongFileType)],
+    ) -> Result<Vec<PlayableUrl>> {
+        self.resolve_playable_ladder(mid, media_mid, 0, ladder).await
+    }
+
+    async fn resolve_playable_ladder(
+        &self,
+        mid: &str,
+        media_mid: Option<&str>,
+        song_type: i64,
+        ladder: &[(Quality, SongFileType)],
+    ) -> Result<Vec<PlayableUrl>> {
         if ladder.is_empty() {
             return Err(Error::invalid_argument("quality ladder 不能为空"));
         }
@@ -524,27 +676,32 @@ impl SongApi {
                     "filename": filenames,
                     "guid": get_guid(),
                     "songmid": vec![mid; ladder.len()],
-                    "songtype": vec![0; ladder.len()],
+                    "songtype": vec![song_type; ladder.len()],
                 }),
             )
             .bypass(true)
             .send()
             .await?;
         let bypass = self.client.bypass();
+        let mut urls = Vec::new();
         for ((quality, file_type), (info, filename)) in ladder.iter().zip(response.data.iter().zip(filenames)) {
             if !info.purl.is_empty() {
-                return Ok(Some(PlayableUrl {
+                urls.push(PlayableUrl {
                     url: bypass.full_url(&info.purl),
                     quality: *quality,
                     file_type: file_type.clone(),
                     filename,
-                }));
+                });
             }
         }
-        Ok(None)
+        Ok(urls)
     }
 
     /// Song detail (web platform).
+    ///
+    /// Note: this web endpoint (`get_song_detail_yqq`) returns `size_hires = 0`
+    /// even for tracks that have a Hi-Res file. Use search, charts, playlists,
+    /// or [`Self::query_song`] when checking Hi-Res availability.
     pub fn get_detail(&self, song: impl Into<SongRef>) -> CgiRequest<GetSongDetailResponse> {
         self.cgi("music.pf_song_detail_svr", "get_song_detail_yqq", song.into().param("song_id", "song_mid"))
             .platform(Platform::Web)
@@ -682,9 +839,23 @@ mod tests {
         assert_eq!(SongRef::from("0039Mn"), SongRef::Mid("0039Mn".into()));
         assert_eq!(SongRef::from(""), SongRef::Mid(String::new()));
         assert_eq!(SongRef::from(String::from("7")), SongRef::Id(7));
+        assert_eq!(Quality::parse("master"), Some(Quality::Master));
+        assert_eq!(Quality::parse("AI00"), Some(Quality::Master));
+        assert_eq!(Quality::parse("Hi-Res"), Some(Quality::HiRes));
+        assert_eq!(Quality::parse("hr"), Some(Quality::HiRes));
+        assert_eq!(Quality::parse("rs01"), Some(Quality::HiRes));
         assert_eq!(Quality::parse("SQ"), Some(Quality::Lossless));
         assert_eq!(Quality::parse("x"), None);
         assert_eq!(Quality::default().as_str(), "high");
+        assert_eq!(Quality::Master.as_str(), "master");
+        assert_eq!(Quality::HiRes.as_str(), "hires");
+        assert_eq!(Quality::Master.file_type(), SongFileType::MASTER);
+        assert_eq!(Quality::HiRes.file_type(), SongFileType::HIRES);
+        assert!(Quality::Master.requires_file_metadata());
+        assert!(Quality::HiRes.requires_file_metadata());
+        assert!(!Quality::Lossless.requires_file_metadata());
+        assert_eq!(Quality::all().len(), 5);
+        assert!(Quality::Master < Quality::HiRes && Quality::HiRes < Quality::Lossless);
     }
 
     #[test]
@@ -693,8 +864,36 @@ mod tests {
         assert_eq!(ladder.len(), 2);
         assert_eq!(ladder[0].1, SongFileType::MP3_320);
         assert_eq!(ladder_from(&DEFAULT_LADDER, Quality::Lossless).len(), 3);
+        // Without File metadata, requesting Master/HiRes via DEFAULT_LADDER caps safely at Lossless.
+        assert_eq!(ladder_from(&DEFAULT_LADDER, Quality::Master).len(), 3);
+        assert_eq!(ladder_from(&DEFAULT_LADDER, Quality::HiRes).len(), 3);
+        assert_eq!(ladder_from(&FULL_LADDER, Quality::Master).len(), 5);
+        assert_eq!(ladder_from(&FULL_LADDER, Quality::HiRes).len(), 4);
         assert!(!DEFAULT_LADDER.iter().any(|(_, ty)| *ty == SongFileType::ACCOM), "O801 is the accompaniment");
         assert_eq!(ladder_from(&DEFAULT_LADDER, Quality::Standard).len(), 1);
+
+        // Empty available metadata falls back safely to DEFAULT_LADDER (never requests RS01/AI00).
+        let unknown = ladder_for_available(&[], Quality::Master);
+        assert_eq!(
+            unknown.iter().map(|(q, _)| *q).collect::<Vec<_>>(),
+            vec![Quality::Lossless, Quality::High, Quality::Standard]
+        );
+
+        // Track with Master + Lossless + Standard (no HiRes): skips RS01 completely.
+        let avail = [Quality::Master, Quality::Lossless, Quality::Standard];
+        assert_eq!(
+            ladder_for_available(&avail, Quality::Master).iter().map(|(q, _)| *q).collect::<Vec<_>>(),
+            vec![Quality::Master, Quality::Lossless, Quality::Standard]
+        );
+        assert_eq!(
+            ladder_for_available(&avail, Quality::HiRes).iter().map(|(q, _)| *q).collect::<Vec<_>>(),
+            vec![Quality::Lossless, Quality::Standard]
+        );
+        // When filtered result would be empty, falls back safely to DEFAULT_LADDER.
+        assert_eq!(
+            ladder_for_available(&[Quality::Master], Quality::Standard).iter().map(|(q, _)| *q).collect::<Vec<_>>(),
+            vec![Quality::Standard]
+        );
     }
 
     #[tokio::test]
@@ -783,6 +982,59 @@ mod tests {
         assert!(client.song().playable_url("m", Some("media"), Quality::Standard).await.unwrap().is_none());
         assert_eq!(last_req0(&mock)["param"]["filename"], json!(["M500media.mp3"]));
         assert!(client.song().playable_url_with_ladder("m", None, &[]).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn playable_urls_for_song_uses_file_metadata_without_blind_probing() {
+        let (client, mock) = logged_in_client();
+        client.set_bypass(BypassConfig::default().with_fixed_ct(24));
+
+        // Song with Master + FLAC + 320k + 128k, but NO Hi-Res (like 晴天).
+        let mut song = Song { id: 97773, mid: "mid_qt".into(), r#type: 2, ..Song::default() };
+        song.file.media_mid = "mm_qt".into();
+        song.file.size_new = vec![186_980_254];
+        song.file.size_hires = 0;
+        song.file.size_flac = 55_397_039;
+        song.file.size_320mp3 = 10_792_943;
+        song.file.size_128mp3 = 4_317_292;
+
+        push_cgi(
+            &mock,
+            json!({
+                "midurlinfo": [
+                    {"purl": "AI00mm_qt.flac?vkey=1"},
+                    {"purl": "F000mm_qt.flac?vkey=2"},
+                    {"purl": ""},
+                    {"purl": "M500mm_qt.mp3?vkey=4"}
+                ]
+            }),
+        );
+        let urls = client.song().playable_urls_for_song(&song, Quality::Master).await.unwrap();
+        assert_eq!(
+            urls.iter().map(|u| u.quality).collect::<Vec<_>>(),
+            vec![Quality::Master, Quality::Lossless, Quality::Standard]
+        );
+        assert_eq!(
+            last_req0(&mock)["param"]["filename"],
+            json!(["AI00mm_qt.flac", "F000mm_qt.flac", "M800mm_qt.mp3", "M500mm_qt.mp3"])
+        );
+        assert_eq!(last_req0(&mock)["param"]["songtype"], json!([2, 2, 2, 2]));
+
+        // Requesting HiRes on a song without size_hires skips RS01 completely (no CDN 404).
+        push_cgi(&mock, json!({"midurlinfo": [{"purl": "F000mm_qt.flac?vkey=2"}]}));
+        let best = client.song().playable_url_for_song(&song, Quality::HiRes).await.unwrap().unwrap();
+        assert_eq!(best.quality, Quality::Lossless);
+        assert_eq!(last_req0(&mock)["param"]["filename"], json!(["F000mm_qt.flac", "M800mm_qt.mp3", "M500mm_qt.mp3"]));
+
+        // Song with empty File metadata requesting Master caps safely at Lossless.
+        let empty_file = File { media_mid: "mm_only".into(), ..File::default() };
+        push_cgi(&mock, json!({"midurlinfo": [{"purl": "F000mm_only.flac?vkey=3"}]}));
+        let best = client.song().playable_url_for_file("mid_x", &empty_file, Quality::Master).await.unwrap().unwrap();
+        assert_eq!(best.quality, Quality::Lossless);
+        assert_eq!(
+            last_req0(&mock)["param"]["filename"],
+            json!(["F000mm_only.flac", "M800mm_only.mp3", "M500mm_only.mp3"])
+        );
     }
 
     #[tokio::test]

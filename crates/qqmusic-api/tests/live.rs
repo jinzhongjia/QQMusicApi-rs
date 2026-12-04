@@ -289,6 +289,24 @@ async fn live_auth_read_only() {
         Some(url) => println!("  -> {:?} {}", url.quality, url.filename),
         None => assert!(!hugevip, "a huge-VIP account should get a URL"),
     });
+    // 告白气球 has Master + Hi-Res + Lossless; verify metadata-gated resolution without probing.
+    if let Ok(queried) = client.song().query_song(["003OUlho2HcRHC"]).expect("query_song").await
+        && let Some(song) = queried.tracks.first()
+    {
+        let avail = song.available_qualities();
+        println!("  -> 告白气球 available_qualities={avail:?}");
+        soft.check(
+            "vip song master/hires candidates",
+            client.song().playable_urls_for_song(song, Quality::Master).await,
+            |urls| {
+                println!("  -> candidates: {:?}", urls.iter().map(|u| (u.quality, &u.filename)).collect::<Vec<_>>());
+                if hugevip {
+                    assert!(urls.iter().any(|u| u.quality == Quality::Master), "expected Master candidate: {urls:?}");
+                    assert!(urls.iter().any(|u| u.quality == Quality::HiRes), "expected HiRes candidate: {urls:?}");
+                }
+            },
+        );
+    }
     soft.finish();
 }
 
