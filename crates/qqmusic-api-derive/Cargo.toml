@@ -1,7 +1,7 @@
 [package]
 name = "qqmusic-api-derive"
 description = "Derive macros for qqmusic-api response models"
-version = "0.0.6"
+version = "0.0.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
