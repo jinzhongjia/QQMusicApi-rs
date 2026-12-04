@@ -52,6 +52,9 @@ pub struct Track {
     /// 歌手列表（带 mid，用于跳转到歌手页）。
     #[serde(default)]
     pub singer_list: Vec<SingerRef>,
+    /// 歌曲元数据中确认存在的标准音质档位（从高到低）；为空表示元数据缺失。
+    #[serde(default)]
+    pub available_qualities: Vec<Quality>,
 }
 
 impl From<&Song> for Track {
@@ -75,6 +78,7 @@ impl From<&Song> for Track {
                 .filter(|s| !s.mid.is_empty())
                 .map(|s| SingerRef { mid: s.mid.clone(), name: s.name.clone() })
                 .collect(),
+            available_qualities: song.available_qualities(),
         }
     }
 }
@@ -119,9 +123,12 @@ impl PlayMode {
 /// 音质中文名。
 pub fn quality_label(quality: Quality) -> &'static str {
     match quality {
+        Quality::Master => "臻品母带",
+        Quality::HiRes => "Hi-Res",
         Quality::Lossless => "无损",
         Quality::High => "高品质",
         Quality::Standard => "标准",
+        _ => quality.as_str(),
     }
 }
 
@@ -392,6 +399,25 @@ mod tests {
             "cover": "", "duration": 1, "vip": false,
         }))
         .unwrap();
-        assert!(track.album_mid.is_empty() && track.singer_list.is_empty());
+        assert!(track.album_mid.is_empty() && track.singer_list.is_empty() && track.available_qualities.is_empty());
+    }
+
+    #[test]
+    fn track_from_song_preserves_available_qualities_and_labels() {
+        let mut song = Song { id: 42, mid: "m42".into(), ..Song::default() };
+        song.file.size_new = vec![150_000_000];
+        song.file.size_hires = 80_000_000;
+        song.file.size_flac = 30_000_000;
+        song.file.size_128mp3 = 4_000_000;
+        let track = Track::from(&song);
+        assert_eq!(
+            track.available_qualities,
+            vec![Quality::Master, Quality::HiRes, Quality::Lossless, Quality::Standard]
+        );
+        assert_eq!(quality_label(Quality::Master), "臻品母带");
+        assert_eq!(quality_label(Quality::HiRes), "Hi-Res");
+        assert_eq!(quality_label(Quality::Lossless), "无损");
+        assert_eq!(quality_label(Quality::High), "高品质");
+        assert_eq!(quality_label(Quality::Standard), "标准");
     }
 }

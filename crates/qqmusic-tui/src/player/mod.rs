@@ -16,7 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use qqmusic_api::Client;
-use qqmusic_api::modules::song::Quality;
+use qqmusic_api::modules::song::{PlayableUrl, Quality, ladder_for_available};
+use qqmusic_api::transport::Transport;
 use rodio::{Decoder, Source};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::AbortHandle;
@@ -182,6 +183,7 @@ struct Prepared {
 }
 
 /// 加载失败的原因与分类。
+#[derive(Debug)]
 struct LoadError {
     kind: ErrorKind,
     message: String,
@@ -1317,24 +1319,57 @@ async fn load(
     quality: Quality,
     at: Duration,
 ) -> Result<Prepared, LoadError> {
-    let url = client
+    let media_mid = (!track.media_mid.is_empty()).then_some(track.media_mid.as_str());
+    let ladder = ladder_for_available(&track.available_qualities, quality);
+    let urls = client
         .song()
-        .playable_url(&track.mid, Some(&track.media_mid), quality)
+        .playable_urls_with_ladder(&track.mid, media_mid, &ladder)
         .await
-        .map_err(|e| LoadError::new(classify(&e), format!("获取播放链接失败: {e}")))?
-        .ok_or_else(|| {
-            let hint = if client.credential().is_valid() { "" } else { "，登录后可能可以播放" };
-            LoadError::new(ErrorKind::Rights, format!("没有可用的播放链接（可能需要会员、无版权或地区受限{hint}）"))
-        })?;
-    let full_url = cdn.resolve(&client, &url.url).await;
-    let (stream, reader, len) =
-        stream::open(cdn.transport(), &full_url).await.map_err(|e| LoadError::new(ErrorKind::Network, e))?;
+        .map_err(|e| LoadError::new(classify(&e), format!("获取播放链接失败: {e}")))?;
+    if urls.is_empty() {
+        let hint = if client.credential().is_valid() { "" } else { "，登录后可能可以播放" };
+        return Err(LoadError::new(
+            ErrorKind::Rights,
+            format!("没有可用的播放链接（可能需要会员、无版权或地区受限{hint}）"),
+        ));
+    }
+    let (url, stream, reader, len) = open_candidates(cdn.transport(), urls, |raw| {
+        let client = &client;
+        async move { cdn.resolve(client, &raw).await }
+    })
+    .await?;
     let hint = url.file_type.extension.trim_start_matches('.').to_string();
     let build_hint = hint.clone();
     let (sink, duration) = tokio::task::spawn_blocking(move || build_sink(&mixer, reader, len, &build_hint, at))
         .await
         .map_err(|e| LoadError::new(ErrorKind::Local, e.to_string()))??;
     Ok(Prepared { sink, stream: Some(stream), hint, duration, quality: url.quality, position: at })
+}
+
+/// 按音质从高到低打开已签名的候选链接；仅在 CDN 返回 403/404 时平滑降级到下一个候选，
+/// 超时或其它网络错误立即失败，避免额外请求。
+async fn open_candidates<F, Fut>(
+    transport: Arc<dyn Transport>,
+    urls: Vec<PlayableUrl>,
+    mut resolve_url: F,
+) -> Result<(PlayableUrl, StreamHandle, StreamReader, Option<u64>), LoadError>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    let total = urls.len();
+    let mut last_error = String::new();
+    for (idx, candidate) in urls.into_iter().enumerate() {
+        let full_url = resolve_url(candidate.url.clone()).await;
+        match stream::open(transport.clone(), &full_url).await {
+            Ok((stream, reader, len)) => return Ok((candidate, stream, reader, len)),
+            Err(err) if idx + 1 < total && stream::is_unavailable_http_error(&err) => {
+                last_error = err;
+            }
+            Err(err) => return Err(LoadError::new(ErrorKind::Network, err)),
+        }
+    }
+    Err(LoadError::new(ErrorKind::Network, last_error))
 }
 
 /// 创建解码器并接入混音器，跳到 `at`（保持暂停，由调用方决定何时播放）。
@@ -1362,11 +1397,16 @@ fn build_sink(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use super::ramp;
+    use futures::{StreamExt, stream};
+    use qqmusic_api::modules::song::{PlayableUrl, Quality, SongFileType};
+    use qqmusic_api::transport::{Request, Response, StreamingResponse, Transport, TransportError};
+
+    use super::{open_candidates, ramp};
 
     #[tokio::test]
     async fn ramp_reaches_target_and_stops_when_cancelled() {
@@ -1397,5 +1437,66 @@ mod tests {
         task.await.unwrap();
         let frozen = sink.volume();
         assert!(frozen > 0.0 && frozen < 0.8, "{frozen}");
+    }
+
+    struct ScriptedStatusTransport {
+        responses: Mutex<VecDeque<(u16, Vec<u8>)>>,
+        requested: Mutex<Vec<String>>,
+    }
+
+    impl ScriptedStatusTransport {
+        fn new(responses: Vec<(u16, Vec<u8>)>) -> Arc<Self> {
+            Arc::new(Self { responses: Mutex::new(responses.into()), requested: Mutex::new(Vec::new()) })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for ScriptedStatusTransport {
+        async fn send(&self, _request: Request) -> Result<Response, TransportError> {
+            unreachable!("candidate opening uses streaming transport")
+        }
+
+        async fn send_streaming(&self, request: Request) -> Result<StreamingResponse, TransportError> {
+            self.requested.lock().unwrap().push(request.url.clone());
+            let (status, bytes) = self.responses.lock().unwrap().pop_front().expect("unexpected request");
+            let body = stream::iter(vec![Ok(bytes)]).boxed();
+            Ok(StreamingResponse { status, url: request.url, headers: Vec::new(), body })
+        }
+    }
+
+    fn candidate(quality: Quality, url: &str) -> PlayableUrl {
+        PlayableUrl {
+            url: url.into(),
+            quality,
+            file_type: quality.file_type(),
+            filename: quality.file_type().filename("m", None),
+        }
+    }
+
+    #[tokio::test]
+    async fn open_candidates_falls_back_on_403_404_and_stops_on_500() {
+        // Master 403 + HiRes 404 -> seamlessly opens Lossless (200) without extra vkey calls.
+        let transport =
+            ScriptedStatusTransport::new(vec![(403, Vec::new()), (404, Vec::new()), (200, b"fLaC-ok".to_vec())]);
+        let urls = vec![
+            candidate(Quality::Master, "https://cdn/AI00m.flac"),
+            candidate(Quality::HiRes, "https://cdn/RS01m.flac"),
+            candidate(Quality::Lossless, "https://cdn/F000m.flac"),
+        ];
+        let (picked, _stream, _reader, _len) =
+            open_candidates(transport.clone(), urls, |raw| async move { raw }).await.unwrap();
+        assert_eq!(picked.quality, Quality::Lossless);
+        assert_eq!(picked.file_type, SongFileType::FLAC);
+        assert_eq!(transport.requested.lock().unwrap().len(), 3);
+
+        // HTTP 500 must fail fast without retrying lower tiers.
+        let transport = ScriptedStatusTransport::new(vec![(500, Vec::new()), (200, b"ok".to_vec())]);
+        let urls = vec![
+            candidate(Quality::Master, "https://cdn/AI00m.flac"),
+            candidate(Quality::Lossless, "https://cdn/F000m.flac"),
+        ];
+        let err = open_candidates(transport.clone(), urls, |raw| async move { raw }).await.err().unwrap();
+        assert!(err.message.contains("HTTP 500"), "{}", err.message);
+        assert_eq!(transport.requested.lock().unwrap().len(), 1);
     }
 }

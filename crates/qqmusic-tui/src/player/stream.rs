@@ -172,6 +172,12 @@ impl StreamReader {
     }
 }
 
+/// 判断 [`open`] 返回的错误是否表示当前档位在 CDN 上不可用（HTTP 403 / 404），
+/// 此时可安全切换到同一次 vkey 请求中已签名的下一个候选档位。
+pub(crate) fn is_unavailable_http_error(message: &str) -> bool {
+    matches!(message, "下载失败: HTTP 403" | "下载失败: HTTP 404")
+}
+
 /// 打开音频 URL：返回下载句柄、读取端和 Content-Length。
 ///
 /// 返回前会等待预缓冲完成（或下载结束）。等待响应头超过 20 秒、下载途中 30 秒收不到数据、

@@ -39,5 +39,6 @@ pub(crate) fn track(mid: &str) -> Track {
         vip: false,
         album_mid: String::new(),
         singer_list: Vec::new(),
+        available_qualities: Vec::new(),
     }
 }

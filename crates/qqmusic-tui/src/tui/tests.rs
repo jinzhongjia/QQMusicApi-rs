@@ -79,6 +79,7 @@ fn track(i: usize) -> Track {
         vip: i.is_multiple_of(3),
         album_mid: "a1".into(),
         singer_list: vec![SingerRef { mid: "s1".into(), name: "周杰伦".into() }],
+        available_qualities: Vec::new(),
     }
 }
 
@@ -1005,6 +1006,14 @@ async fn playbar_tells_paused_stopped_loading_and_buffering_apart() {
     let state = PlayerState { mode: crate::protocol::PlayMode::Shuffle, next: None, ..h.app.state.clone() };
     h.player(Event::State(Box::new(state)));
     assert!(h.render(120, 30).contains("接下来：随机挑选"));
+
+    // 音质菜单包含全部标准档位（臻品母带 / Hi-Res / 无损 / 高品质 / 标准），选中后下发对应指令。
+    h.key(KeyCode::Char('v'));
+    let menu = h.render(120, 30);
+    assert!(menu.contains("臻品母带") && menu.contains("Hi-Res") && menu.contains("无损  ✓ 当前"), "{menu}");
+    h.keys("kk");
+    h.key(KeyCode::Enter);
+    assert_eq!(h.sent(), vec![Command::SetQuality { quality: Quality::Master }]);
 }
 
 #[tokio::test]

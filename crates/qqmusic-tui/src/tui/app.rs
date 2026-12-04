@@ -234,8 +234,6 @@ fn login_failure(e: &Error, kind: QrLoginType) -> String {
     }
 }
 
-pub const QUALITIES: [Quality; 3] = [Quality::Lossless, Quality::High, Quality::Standard];
-
 /// 当前接收按键的视图，由当前页面决定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -1661,8 +1659,8 @@ impl App {
                 self.send(Command::SetMode { mode: self.state.mode.next() });
             }
             KeyCode::Char('v') => {
-                let selected = QUALITIES.iter().position(|q| *q == self.state.quality).unwrap_or(1);
-                let items = QUALITIES
+                let selected = Quality::ALL.iter().position(|q| *q == self.state.quality).unwrap_or(0);
+                let items = Quality::ALL
                     .iter()
                     .map(|q| {
                         let mark = if *q == self.state.quality { "  ✓ 当前" } else { "" };
